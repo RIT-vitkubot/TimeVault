@@ -1,9 +1,7 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using TimeVault.Core.Config;
 using TimeVault.Core.Scheduling;
 
 namespace TimeVault.Service;
@@ -40,7 +38,7 @@ public sealed class FileLog
     }
 }
 
-/// <summary>Passwords are encrypted for this machine (the service runs as LocalSystem).</summary>
+/// <summary>Secrets are encrypted for this machine (the service runs as LocalSystem).</summary>
 public sealed class DpapiSecrets : ISecretProtector
 {
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("TimeVault.v1.target-password");
@@ -50,78 +48,11 @@ public sealed class DpapiSecrets : ISecretProtector
         Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(value), Entropy, DataProtectionScope.LocalMachine));
 }
 
-/// <summary>Connects SMB shares with stored credentials (WNetAddConnection2, no drive letter).</summary>
-public sealed class SmbConnector(ISecretProtector secrets, Action<string> log) : ITargetConnector
-{
-    public string Connect(BackupTarget target)
-    {
-        var path = target.Path.Trim();
-        if (string.IsNullOrEmpty(path)) throw new TargetUnavailableException("Cíl nemá zadanou cestu.");
-
-        if (path.StartsWith(@"\\") && !string.IsNullOrWhiteSpace(target.UserName))
-        {
-            var share = ShareRoot(path);
-            string? password = string.IsNullOrEmpty(target.ProtectedPassword) ? null : secrets.Unprotect(target.ProtectedPassword);
-            var nr = new NETRESOURCE { dwType = RESOURCETYPE_DISK, lpRemoteName = share };
-            int rc = WNetAddConnection2(ref nr, password, target.UserName, 0);
-            if (rc == ERROR_SESSION_CREDENTIAL_CONFLICT || rc == ERROR_ALREADY_ASSIGNED)
-            {
-                // A connection with other credentials exists in this logon session – drop it and retry once.
-                log($"{share}: konflikt přihlašovacích údajů (kód {rc}), připojuji znovu.");
-                WNetCancelConnection2(share, 0, true);
-                rc = WNetAddConnection2(ref nr, password, target.UserName, 0);
-            }
-            if (rc != 0 && rc != ERROR_ALREADY_ASSIGNED)
-            {
-                var msg = new Win32Exception(rc).Message;
-                throw rc is ERROR_LOGON_FAILURE or ERROR_ACCESS_DENIED
-                    ? new InvalidOperationException($"Přihlášení k {share} selhalo: {msg}")
-                    : new TargetUnavailableException($"{share}: {msg}");
-            }
-        }
-
-        try
-        {
-            Directory.CreateDirectory(path);
-            return path;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new TargetUnavailableException($"{path}: {ex.Message}", ex);
-        }
-    }
-
-    /// <summary>\\server\share\a\b → \\server\share</summary>
-    public static string ShareRoot(string unc)
-    {
-        var parts = unc.TrimStart('\\').Split('\\', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length >= 2 ? $@"\\{parts[0]}\{parts[1]}" : unc;
-    }
-
-    private const int RESOURCETYPE_DISK = 1;
-    private const int ERROR_ACCESS_DENIED = 5;
-    private const int ERROR_ALREADY_ASSIGNED = 85;
-    private const int ERROR_LOGON_FAILURE = 1326;
-    private const int ERROR_SESSION_CREDENTIAL_CONFLICT = 1219;
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct NETRESOURCE
-    {
-        public int dwScope, dwType, dwDisplayType, dwUsage;
-        public string? lpLocalName, lpRemoteName, lpComment, lpProvider;
-    }
-
-    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
-    private static extern int WNetAddConnection2(ref NETRESOURCE netResource, string? password, string? username, int flags);
-
-    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
-    private static extern int WNetCancelConnection2(string name, int flags, bool force);
-}
-
 public sealed class WindowsProbe : ISystemProbe
 {
     private TimeSpan _idle;
     private DateTime _idleReportedUtc = DateTime.MinValue;
+    private (DateTime At, bool Value) _metered = (DateTime.MinValue, false);
 
     public void ReportIdle(TimeSpan idle) { _idle = idle; _idleReportedUtc = DateTime.UtcNow; }
 
@@ -141,6 +72,23 @@ public sealed class WindowsProbe : ISystemProbe
         var procs = Process.GetProcessesByName(name);
         foreach (var p in procs) p.Dispose();
         return procs.Length > 0;
+    }
+
+    public bool IsMeteredNetwork()
+    {
+        if (DateTime.UtcNow - _metered.At < TimeSpan.FromMinutes(1)) return _metered.Value;
+        bool value = false;
+        try
+        {
+            var profile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+            var cost = profile?.GetConnectionCost();
+            value = cost != null && (cost.NetworkCostType is Windows.Networking.Connectivity.NetworkCostType.Fixed
+                                        or Windows.Networking.Connectivity.NetworkCostType.Variable
+                                     || cost.Roaming || cost.OverDataLimit);
+        }
+        catch { }
+        _metered = (DateTime.UtcNow, value);
+        return value;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -1,4 +1,4 @@
-; TimeVault installer (Inno Setup 6)
+﻿; TimeVault installer (Inno Setup 6)
 ; Build: iscc /DAppVersion=0.1.0 /DPublishDir=..\publish installer\TimeVault.iss
 
 #ifndef AppVersion
@@ -48,10 +48,17 @@ Name: "{autodesktop}\TimeVault"; Filename: "{app}\TimeVault.exe"; Parameters: "-
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TimeVault"; \
   ValueData: """{app}\TimeVault.exe"""; Flags: uninsdeletevalue; Tasks: autostart
 
+Root: HKCR; Subkey: "*\shell\TimeVault"; ValueType: string; ValueData: "TimeVault – historie verzí"; Flags: uninsdeletekey
+Root: HKCR; Subkey: "*\shell\TimeVault"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\TimeVault.exe"
+Root: HKCR; Subkey: "*\shell\TimeVault\command"; ValueType: string; ValueData: """{app}\TimeVault.exe"" --history ""%1"""
+Root: HKCR; Subkey: "Directory\shell\TimeVault"; ValueType: string; ValueData: "TimeVault – historie verzí"; Flags: uninsdeletekey
+Root: HKCR; Subkey: "Directory\shell\TimeVault"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\TimeVault.exe"
+Root: HKCR; Subkey: "Directory\shell\TimeVault\command"; ValueType: string; ValueData: """{app}\TimeVault.exe"" --history ""%1"""
+
 [Run]
 Filename: "{sys}\sc.exe"; Parameters: "create TimeVault binPath= ""\""{app}\TimeVault.Service.exe\"""" start= delayed-auto DisplayName= ""TimeVault zálohování"""; Flags: runhidden waituntilterminated; StatusMsg: "Registruji službu…"
 Filename: "{sys}\sc.exe"; Parameters: "config TimeVault binPath= ""\""{app}\TimeVault.Service.exe\"""" start= delayed-auto"; Flags: runhidden waituntilterminated
-Filename: "{sys}\sc.exe"; Parameters: "description TimeVault ""Zálohuje vybrané složky na síťový disk podle plánu (TimeVault)."""; Flags: runhidden waituntilterminated
+Filename: "{sys}\sc.exe"; Parameters: "description TimeVault ""Zálohuje vybrané složky na síťový disk, USB disk nebo do cloudu podle plánu (TimeVault)."""; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "failure TimeVault reset= 86400 actions= restart/60000/restart/60000/restart/300000"; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "start TimeVault"; Flags: runhidden waituntilterminated; StatusMsg: "Spouštím službu…"
 Filename: "{app}\TimeVault.exe"; Parameters: "--show"; Description: "Otevřít TimeVault"; Flags: nowait postinstall skipifsilent runasoriginaluser

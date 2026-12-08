@@ -20,7 +20,10 @@ namespace TimeVault.Service
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "TimeVault");
         public static string ConfigFile => Path.Combine(DataDir, "config.json");
         public static string StateFile => Path.Combine(DataDir, "state.json");
+        public static string HistoryFile => Path.Combine(DataDir, "history.jsonl");
+        public static string RcloneConfig => Path.Combine(DataDir, "rclone.conf");
         public static string LogDir => Path.Combine(DataDir, "logs");
+        public static string RcloneExe => Path.Combine(AppContext.BaseDirectory, "rclone.exe");
     }
 
     public sealed class Worker(FileLog log) : BackgroundService
@@ -28,17 +31,23 @@ namespace TimeVault.Service
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             Directory.CreateDirectory(Paths.DataDir);
-            log.Write($"TimeVault služba startuje (verze {typeof(Worker).Assembly.GetName().Version}), data: {Paths.DataDir}");
+            var version = typeof(Worker).Assembly.GetName().Version?.ToString(3) ?? "?";
+            log.Write($"TimeVault služba startuje (verze {version}), data: {Paths.DataDir}");
 
             var store = new ConfigStore(Paths.ConfigFile);
             if (!File.Exists(Paths.ConfigFile)) store.Save(store.Snapshot());
+            else store.Save(store.Snapshot()); // persists v1 → v2 migration
+            var secrets = new DpapiSecrets();
             var probe = new WindowsProbe();
-            using var engine = new VaultEngine(store, Paths.StateFile, new SmbConnector(new DpapiSecrets(), log.Write), probe, new DpapiSecrets(), log.Write)
+            var connector = new TargetConnector(secrets, log.Write, store);
+            using var engine = new VaultEngine(store, Paths.StateFile, connector, probe, secrets, log.Write,
+                snapshots: new VssSnapshotProvider(), historyPath: Paths.HistoryFile)
             {
-                Version = typeof(Worker).Assembly.GetName().Version?.ToString(3) ?? "?",
-                LogProvider = () => log.Tail(300),
+                Version = version,
+                LogProvider = () => log.Tail(400),
             };
             engine.IdleReported += probe.ReportIdle;
+            engine.ExtraHandler = new PlatformCommands(log.Write).HandleAsync;
 
             var server = new PipeServer(CreatePipe, engine.HandleAsync, log.Write);
             var serverTask = server.RunAsync(stoppingToken);
