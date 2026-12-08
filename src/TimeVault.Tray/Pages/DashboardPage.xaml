@@ -1,0 +1,169 @@
+<UserControl x:Class="TimeVault.Tray.Pages.DashboardPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             xmlns:local="clr-namespace:TimeVault.Tray"
+             xmlns:pages="clr-namespace:TimeVault.Tray.Pages"
+             xmlns:controls="clr-namespace:TimeVault.Tray.Controls">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="32,4,36,32">
+            <TextBlock Text="Přehled" Style="{StaticResource TvPageTitle}" />
+            <TextBlock x:Name="Subtitle" Style="{StaticResource TvSecondary}" FontSize="14" Margin="0,4,0,18" />
+
+            <!-- problems -->
+            <ItemsControl x:Name="ProblemsList">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border CornerRadius="6" Padding="16,11" Margin="0,0,0,8" BorderThickness="1" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{DynamicResource SystemFillColorCautionBackgroundBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsError}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBackgroundBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ui:SymbolIcon Style="{StaticResource TvStatusIcon}" Tag="{Binding Kind}" />
+                                <TextBlock Grid.Column="1" Margin="12,0" Text="{Binding Text}" Style="{StaticResource TvBody}" VerticalAlignment="Center" />
+                                <ui:Button Grid.Column="2" Content="Zálohovat teď" Tag="{Binding JobId}" Click="RunJob_Click" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- stat cards -->
+            <UniformGrid Columns="4" Margin="-6,0,-6,0">
+                <Border Style="{StaticResource TvCard}" Margin="6,0">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Clock24" FontSize="16" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                            <TextBlock Text="Poslední záloha" Style="{StaticResource TvSecondary}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="StatLast" Style="{StaticResource TvStat}" Margin="0,10,0,0" />
+                        <TextBlock x:Name="StatLastSub" Style="{StaticResource TvCaption}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource TvCard}" Margin="6,0">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="ShieldCheckmark24" FontSize="16" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                            <TextBlock Text="Chráněná data" Style="{StaticResource TvSecondary}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="StatProtected" Style="{StaticResource TvStat}" Margin="0,10,0,0" />
+                        <TextBlock x:Name="StatProtectedSub" Style="{StaticResource TvCaption}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource TvCard}" Margin="6,0">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Storage24" FontSize="16" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                            <TextBlock Text="Zabráno na cílech" Style="{StaticResource TvSecondary}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="StatStored" Style="{StaticResource TvStat}" Margin="0,10,0,0" />
+                        <TextBlock x:Name="StatStoredSub" Style="{StaticResource TvCaption}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource TvCard}" Margin="6,0">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="DataUsage24" FontSize="16" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                            <TextBlock Text="Úspora deduplikací" Style="{StaticResource TvSecondary}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="StatDedup" Style="{StaticResource TvStat}" Margin="0,10,0,0" />
+                        <TextBlock x:Name="StatDedupSub" Style="{StaticResource TvCaption}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- chart + targets -->
+            <Grid Margin="0,12,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="5*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="3*" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource TvCard}" VerticalAlignment="Stretch">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid>
+                            <TextBlock Text="Aktivita záloh za 30 dní" Style="{StaticResource TvCardTitle}" VerticalAlignment="Center" />
+                            <ListBox x:Name="ChartMode" Style="{StaticResource TvPivot}" HorizontalAlignment="Right" SelectionChanged="ChartMode_SelectionChanged" Margin="0,-4,-8,0">
+                                <ListBoxItem Content="Zapsáno za den" IsSelected="True" />
+                                <ListBoxItem Content="Velikost záloh" />
+                            </ListBox>
+                        </Grid>
+                        <controls:SimpleChart x:Name="Chart" Grid.Row="1" Height="210" Margin="0,12,0,0" />
+                        <TextBlock x:Name="ChartSummary" Grid.Row="2" Style="{StaticResource TvCaption}" Margin="0,10,0,0" />
+                    </Grid>
+                </Border>
+                <Border Grid.Column="2" Style="{StaticResource TvCard}" VerticalAlignment="Stretch">
+                    <StackPanel>
+                        <TextBlock Text="Místo na cílech" Style="{StaticResource TvCardTitle}" Margin="0,0,0,12" />
+                        <ItemsControl x:Name="SpaceList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,0,0,14">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <ui:SymbolIcon Symbol="{Binding Symbol}" FontSize="16" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Grid.Column="1" Margin="8,0" Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" Text="{Binding Percent}" Style="{StaticResource TvCaption}" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <ProgressBar Style="{StaticResource TvMeter}" Value="{Binding Fraction, Mode=OneWay}" Margin="0,7,0,5" Visibility="{Binding MeterVisibility}" />
+                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource TvCaption}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- recent activity -->
+            <Border Style="{StaticResource TvCard}" Margin="0,12,0,0" Padding="20,16,20,8">
+                <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <TextBlock Text="Poslední aktivita" Style="{StaticResource TvCardTitle}" />
+                        <ui:HyperlinkButton Content="Celá historie" HorizontalAlignment="Right" Padding="6,2" Margin="0,-4,-6,0" Click="AllHistory_Click" />
+                    </Grid>
+                    <ItemsControl x:Name="ActivityList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type local:ActivityVM}">
+                                <Grid Margin="0,0,0,0" MinHeight="44">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ui:SymbolIcon Style="{StaticResource TvStatusIcon}" Tag="{Binding Status}" FontSize="16" VerticalAlignment="Top" Margin="0,3,0,0" />
+                                    <StackPanel Grid.Column="1" Margin="12,0,12,10">
+                                        <TextBlock Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Message}" Style="{StaticResource TvCaption}" />
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="2" Text="{Binding When}" Style="{StaticResource TvCaption}" Margin="0,2,0,0" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

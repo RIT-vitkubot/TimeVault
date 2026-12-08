@@ -1,0 +1,33 @@
+# Temporary: UI screenshots for the v2-gui branch (the main build needs the service, which is being refactored).
+name: ui-screens
+
+on:
+  push:
+    branches: ['v2-gui']
+  workflow_dispatch:
+
+jobs:
+  screens:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish tray
+        run: dotnet publish src/TimeVault.Tray -c Release -r win-x64 --self-contained true -o pub
+      - name: Screenshots
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory shots -Force | Out-Null
+          $p = Start-Process -FilePath pub/TimeVault.exe -ArgumentList "--screenshots", "$PWD/shots" -PassThru
+          if (-not $p.WaitForExit(180000)) { Stop-Process $p -Force; Write-Host "screenshot mode timed out" }
+          Get-ChildItem shots
+          if (Test-Path shots/errors.txt) { Get-Content shots/errors.txt }
+          Get-ChildItem "$env:LOCALAPPDATA/TimeVault" -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/*
+          if-no-files-found: ignore
