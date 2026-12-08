@@ -17,8 +17,18 @@ public sealed class FileSystemStorage : IBackupStorage
 
     public bool Exists(string path) => File.Exists(Full(path));
 
-    public Stream OpenRead(string path) =>
-        new FileStream(Full(path), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
+    public Stream OpenRead(string path)
+    {
+        try
+        {
+            return new FileStream(Full(path), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            // contract: a missing file is always FileNotFoundException, even when its folder is missing too
+            throw new FileNotFoundException(ex.Message, path, ex);
+        }
+    }
 
     public void Write(string path, Stream data, CancellationToken ct = default)
     {
