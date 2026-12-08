@@ -9,6 +9,10 @@ public sealed class SnapshotManifest
     public DateTime CreatedUtc { get; set; }
     public string SourcePath { get; set; } = "";
     public string Host { get; set; } = Environment.MachineName;
+    /// <summary>Optional label (manual backups: "před přeinstalací" …).</summary>
+    public string? Tag { get; set; }
+    /// <summary>True when the data was read from a VSS shadow copy.</summary>
+    public bool ShadowCopy { get; set; }
     public SnapshotStats Stats { get; set; } = new();
     public List<string> Directories { get; set; } = new();
     public List<SnapshotEntry> Files { get; set; } = new();
@@ -39,6 +43,7 @@ public sealed class SnapshotStats
     public int NewChunks { get; set; }
     public double DurationSeconds { get; set; }
     public int Warnings { get; set; }
+    public int SkippedFiles { get; set; }
 }
 
 /// <summary>Lightweight info for the timeline list (no file list).</summary>
@@ -47,6 +52,7 @@ public sealed class SnapshotSummary
     public string Id { get; set; } = "";
     public DateTime CreatedUtc { get; set; }
     public SnapshotStats Stats { get; set; } = new();
+    public string? Tag { get; set; }
 }
 
 public enum ChangeKind { Added, Modified, Deleted }

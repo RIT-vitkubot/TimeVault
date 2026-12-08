@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -24,7 +24,7 @@ jobs:
         id: ver
         shell: pwsh
         run: |
-          $v = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".TrimStart('v') } else { "0.1.${{ github.run_number }}" }
+          $v = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".TrimStart('v') } else { "0.2.${{ github.run_number }}" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Test
@@ -36,11 +36,31 @@ jobs:
           $v = "${{ steps.ver.outputs.version }}"
           dotnet publish src/TimeVault.Service -c Release -r win-x64 --self-contained true -p:Version=$v -o publish
           dotnet publish src/TimeVault.Tray    -c Release -r win-x64 --self-contained true -p:Version=$v -o publish
+          # rclone (cloud providers: Google Drive, OneDrive, Dropbox, …)
+          Invoke-WebRequest https://downloads.rclone.org/rclone-current-windows-amd64.zip -OutFile rclone.zip
+          Expand-Archive rclone.zip -DestinationPath rclone-tmp
+          Copy-Item (Get-ChildItem rclone-tmp -Recurse -Filter rclone.exe | Select-Object -First 1).FullName publish/rclone.exe
           Compress-Archive -Path publish/* -DestinationPath "TimeVault-$v-portable.zip"
 
       - name: Smoke test (service + pipe + backup + restore + tray start)
         shell: pwsh
         run: ./tests/smoke.ps1 -PublishDir publish
+
+      - name: UI screenshots
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory shots -Force | Out-Null
+          $p = Start-Process -FilePath publish/TimeVault.exe -ArgumentList "--screenshots", "$PWD/shots" -PassThru
+          if (-not $p.WaitForExit(120000)) { Stop-Process $p -Force; Write-Host "screenshot mode timed out" }
+          Get-ChildItem shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/*.png
+          if-no-files-found: ignore
 
       - name: Installer
         shell: pwsh

@@ -95,6 +95,9 @@ public sealed class ConfigStore
         {
             if (string.IsNullOrWhiteSpace(t.Id)) t.Id = Ids.New();
             t.NewPassword = null;
+            t.NewPrivateKey = null;
+            t.Path ??= "";
+            if (t.BandwidthLimitKBps < 0) t.BandwidthLimitKBps = 0;
         }
         foreach (var j in c.Jobs)
         {
@@ -104,10 +107,30 @@ public sealed class ConfigStore
             j.Schedule.Days ??= new();
             j.Conditions ??= new();
             j.Conditions.BlockingProcesses ??= new();
-            if (j.KeepSnapshots < 1) j.KeepSnapshots = 1;
-            if (j.KeepDays < 0) j.KeepDays = 0;
+            j.Retention ??= new();
+            j.Encryption ??= new();
+            j.Encryption.NewPassword = null;
+            j.TargetIds ??= new();
+
+            // ---- v1 → v2 migration ----
+            if (!string.IsNullOrEmpty(j.TargetId))
+            {
+                if (!j.TargetIds.Contains(j.TargetId)) j.TargetIds.Insert(0, j.TargetId);
+                j.TargetId = null;
+            }
+            if (j.KeepSnapshots is int ks) { j.Retention.KeepLast = ks; j.KeepSnapshots = null; }
+            if (j.KeepDays is int kd) { j.Retention.MaxAgeDays = kd; j.KeepDays = null; }
+            if (j.MirrorDeletes is bool md) { j.MirrorDeleteMode = md ? MirrorDeleteMode.Delete : MirrorDeleteMode.Keep; j.MirrorDeletes = null; }
+
+            j.TargetIds = j.TargetIds.Where(id => c.Targets.Any(t => t.Id == id)).Distinct().ToList();
+            if (j.Retention.KeepLast < 1) j.Retention.KeepLast = 1;
+            if (j.Retention.MaxAgeDays < 0) j.Retention.MaxAgeDays = 0;
             if (j.Schedule.IntervalMinutes < 1) j.Schedule.IntervalMinutes = 1;
+            j.VerifyReadPercent = Math.Clamp(j.VerifyReadPercent, 0, 100);
+            if (j.VerifyEveryDays < 0) j.VerifyEveryDays = 0;
+            if (j.MaxFileSizeMB < 0) j.MaxFileSizeMB = 0;
         }
+        c.Version = 2;
         if (c.General.RetryAfterFailureMinutes < 1) c.General.RetryAfterFailureMinutes = 1;
     }
 }

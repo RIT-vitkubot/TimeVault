@@ -1,15 +1,20 @@
-using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text.Json;
 using TimeVault.Core.Config;
 using TimeVault.Core.Engine;
 using TimeVault.Core.Ipc;
+using TimeVault.Core.Storage;
 
 namespace TimeVault.Core.Scheduling;
 
-/// <summary>Makes a target reachable (e.g. logs in to an SMB share) and returns the root path to write to.</summary>
+/// <summary>Opens a target as storage (logs in to SMB, finds the USB disk, connects SFTP/S3/WebDAV/rclone…).</summary>
 public interface ITargetConnector
 {
     /// <exception cref="TargetUnavailableException">When the target can't be reached right now.</exception>
-    string Connect(BackupTarget target);
+    IBackupStorage Open(BackupTarget target);
+
+    /// <summary>Cheap availability check used by the scheduler (USB disk present? server answering?). Null = unknown.</summary>
+    bool? QuickCheck(BackupTarget target);
 }
 
 public sealed class TargetUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
@@ -20,9 +25,108 @@ public interface ISecretProtector
     string Unprotect(string protectedValue);
 }
 
+/// <summary>A consistent, read-only view of the source (VSS shadow copy on Windows).</summary>
+public interface ISourceSnapshot : IDisposable
+{
+    /// <summary>The job's source folder inside the snapshot.</summary>
+    string Root { get; }
+}
+
+public interface ISourceSnapshotProvider
+{
+    /// <summary>Creates a snapshot of the volume holding <paramref name="sourcePath"/>, or returns null when not possible (logged).</summary>
+    ISourceSnapshot? TryCreate(string sourcePath, Action<string> log);
+}
+
+public sealed class NoSourceSnapshots : ISourceSnapshotProvider
+{
+    public ISourceSnapshot? TryCreate(string sourcePath, Action<string> log) => null;
+}
+
+public interface ICommandRunner
+{
+    (int ExitCode, string Output) Run(string command, IDictionary<string, string> env, TimeSpan timeout, CancellationToken ct);
+}
+
+public sealed class ShellCommandRunner : ICommandRunner
+{
+    public (int ExitCode, string Output) Run(string command, IDictionary<string, string> env, TimeSpan timeout, CancellationToken ct)
+    {
+        var psi = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", "/d /c " + command)
+            : new ProcessStartInfo("/bin/sh", new[] { "-c", command });
+        psi.RedirectStandardOutput = psi.RedirectStandardError = true;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
+        using var p = Process.Start(psi) ?? throw new InvalidOperationException("Příkaz nejde spustit.");
+        var output = new System.Text.StringBuilder();
+        p.OutputDataReceived += (_, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
+        p.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
+        p.BeginOutputReadLine(); p.BeginErrorReadLine();
+        var deadline = DateTime.UtcNow + timeout;
+        while (!p.WaitForExit(250))
+        {
+            if (ct.IsCancellationRequested || DateTime.UtcNow > deadline)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                ct.ThrowIfCancellationRequested();
+                return (-1, output + "\n(časový limit vypršel)");
+            }
+        }
+        p.WaitForExit();
+        return (p.ExitCode, output.ToString());
+    }
+}
+
+/// <summary>Append-only run history (history.jsonl).</summary>
+public sealed class HistoryStore(string path)
+{
+    private readonly object _gate = new();
+    private const int MaxLines = 5000;
+
+    public void Add(RunRecord r)
+    {
+        lock (_gate)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+                File.AppendAllText(path, JsonSerializer.Serialize(r, Json.Compact) + "\n");
+                var info = new FileInfo(path);
+                if (info.Length > 4_000_000)
+                {
+                    var lines = File.ReadAllLines(path);
+                    File.WriteAllLines(path, lines.Skip(Math.Max(0, lines.Length - MaxLines)));
+                }
+            }
+            catch { }
+        }
+    }
+
+    public List<RunRecord> Read(string? jobId, int limit)
+    {
+        lock (_gate)
+        {
+            if (!File.Exists(path)) return new();
+            var list = new List<RunRecord>();
+            foreach (var line in File.ReadLines(path))
+            {
+                try
+                {
+                    var r = JsonSerializer.Deserialize<RunRecord>(line, Json.Compact);
+                    if (r != null && (jobId == null || r.JobId == jobId)) list.Add(r);
+                }
+                catch (JsonException) { }
+            }
+            return list.Skip(Math.Max(0, list.Count - limit)).ToList();
+        }
+    }
+}
+
 /// <summary>
-/// Heart of the service: decides when jobs run, checks conditions, runs one operation at a time,
-/// keeps state + an event feed for the tray app, and answers IPC requests.
+/// Heart of the service: decides when jobs run, checks conditions, runs one operation at a time
+/// (backup to each target, verification, restore), keeps state + history for the UI, and answers IPC requests.
 /// </summary>
 public sealed class VaultEngine : IDisposable
 {
@@ -31,6 +135,9 @@ public sealed class VaultEngine : IDisposable
     private readonly ITargetConnector _connector;
     private readonly ISystemProbe _probe;
     private readonly ISecretProtector _secrets;
+    private readonly ISourceSnapshotProvider _snapshots;
+    private readonly ICommandRunner _commands;
+    private readonly HistoryStore _history;
     private readonly Action<string> _log;
     private readonly Func<DateTime> _utcNow;
 
@@ -38,31 +145,61 @@ public sealed class VaultEngine : IDisposable
     private readonly ServiceState _state;
     private readonly LinkedList<ServiceEvent> _events = new();
     private long _seq;
-    private readonly HashSet<string> _forced = new();
+    private readonly Dictionary<string, string?> _forced = new(); // jobId → tag
     private Task? _current;
     private string? _currentJobId;
     private CancellationTokenSource? _currentCts;
     private string? _operation;
     private double _operationProgress;
-    private readonly ConcurrentDictionary<string, (DateTime Loaded, SnapshotManifest M)> _manifestCache = new();
+    private readonly Dictionary<string, bool> _targetsOnline = new();
+    private DateTime _lastOnlineCheck = DateTime.MinValue;
+    private readonly Dictionary<string, (DateTime Loaded, SnapshotManifest M)> _manifestCache = new();
     private readonly DateTime _started;
 
     public string Version { get; set; } = "0.0.0";
+    public Func<IpcRequest, CancellationToken, Task<IpcResponse?>>? ExtraHandler { get; set; }
+    public Func<string>? LogProvider { get; set; }
+    public event Action<TimeSpan>? IdleReported;
 
     public VaultEngine(ConfigStore config, string statePath, ITargetConnector connector, ISystemProbe probe, ISecretProtector secrets,
-        Action<string>? log = null, Func<DateTime>? utcNow = null)
+        Action<string>? log = null, Func<DateTime>? utcNow = null, ISourceSnapshotProvider? snapshots = null,
+        ICommandRunner? commands = null, string? historyPath = null)
     {
         _config = config; _statePath = statePath; _connector = connector; _probe = probe; _secrets = secrets;
+        _snapshots = snapshots ?? new NoSourceSnapshots();
+        _commands = commands ?? new ShellCommandRunner();
+        _history = new HistoryStore(historyPath ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "history.jsonl"));
         _log = log ?? (_ => { });
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
         _started = _utcNow();
         _state = JsonFile.LoadOrDefault(statePath, () => new ServiceState());
-        foreach (var s in _state.Jobs.Values) { s.Running = false; s.Progress = 0; s.CurrentItem = null; s.WaitingReason = null; }
+        foreach (var s in _state.Jobs.Values)
+        {
+            s.Running = false; s.Progress = 0; s.CurrentItem = null; s.WaitingReason = null; s.CurrentTargetId = null; s.BytesPerSecond = null;
+            s.Targets ??= new();
+        }
     }
 
     public bool IsBusy { get { lock (_gate) return _current is { IsCompleted: false }; } }
 
     // =================================================================== scheduling
+
+    private void RefreshTargetsOnline(AppConfig cfg, bool force)
+    {
+        var now = _utcNow();
+        if (!force && now - _lastOnlineCheck < TimeSpan.FromSeconds(55)) return;
+        _lastOnlineCheck = now;
+        foreach (var t in cfg.Targets)
+        {
+            bool? ok;
+            try { ok = _connector.QuickCheck(t); } catch { ok = false; }
+            if (ok is bool b) lock (_gate) _targetsOnline[t.Id] = b;
+        }
+        lock (_gate) foreach (var id in _targetsOnline.Keys.Where(id => cfg.FindTarget(id) == null).ToList()) _targetsOnline.Remove(id);
+    }
+
+    private bool AnyTargetOnline(BackupJob job) =>
+        job.TargetIds.Any(id => !_targetsOnline.TryGetValue(id, out var on) || on);
 
     /// <summary>Called periodically (every ~20 s). Starts at most one job.</summary>
     public void Tick()
@@ -70,21 +207,24 @@ public sealed class VaultEngine : IDisposable
         var cfg = _config.Snapshot();
         var nowUtc = _utcNow();
         var nowLocal = nowUtc.ToLocalTime();
+        RefreshTargetsOnline(cfg, force: false);
 
         lock (_gate)
         {
-            // forget state of deleted jobs
             foreach (var id in _state.Jobs.Keys.Where(id => cfg.FindJob(id) == null).ToList()) _state.Jobs.Remove(id);
+            if (_state.PausedUntilUtc is DateTime pu && pu <= nowUtc) { _state.PausedUntilUtc = null; SaveStateLocked(); }
+            bool paused = _state.PausedUntilUtc != null;
 
             var candidates = new List<(BackupJob Job, DateTime Due, bool Forced)>();
             foreach (var job in cfg.Jobs)
             {
                 var st = _state.For(job.Id);
-                if (!job.Enabled && !_forced.Contains(job.Id)) { st.NextRunUtc = null; st.WaitingReason = null; continue; }
+                bool forced = _forced.ContainsKey(job.Id);
+                if (!job.Enabled && !forced) { st.NextRunUtc = null; st.WaitingReason = null; continue; }
                 var due = ScheduleCalculator.NextDue(job, st, nowLocal, cfg.General);
                 st.NextRunUtc = due?.ToUniversalTime();
-                bool forced = _forced.Contains(job.Id);
                 if (forced) candidates.Add((job, DateTime.MinValue, true));
+                else if (paused) st.WaitingReason = due is DateTime pd && pd <= nowLocal ? "Zálohování je pozastavené" : null;
                 else if (due is DateTime d && d <= nowLocal) candidates.Add((job, d, false));
                 else st.WaitingReason = null;
             }
@@ -94,34 +234,39 @@ public sealed class VaultEngine : IDisposable
             foreach (var (job, _, forced) in candidates.OrderBy(c => c.Due))
             {
                 var st = _state.For(job.Id);
-                var why = forced ? null : ConditionEvaluator.WhyNot(job, _probe, nowLocal);
-                if (why == null && !Directory.Exists(job.SourcePath)) why = "Zdrojová složka není dostupná";
-                if (why != null)
+                string? why = null;
+                if (job.TargetIds.Count == 0) why = "Úloha nemá nastavený žádný cíl";
+                else if (!forced)
                 {
-                    if (st.WaitingReason != why)
+                    if (job.Schedule.Kind == ScheduleKind.OnTargetConnected && !job.TargetIds.Any(id => _targetsOnline.TryGetValue(id, out var on) && on))
+                        why = "Čeká na připojení cíle";
+                    else if (!AnyTargetOnline(job)) why = "Cíl není dostupný";
+                    else
                     {
-                        st.WaitingReason = why;
-                        if (cfg.General.NotifyOnWaiting) AddEvent(job, "Záloha čeká", why, RunResult.None);
+                        bool network = job.TargetIds.Select(cfg.FindTarget).Any(t => t?.IsNetwork == true);
+                        why = ConditionEvaluator.WhyNot(job, _probe, nowLocal, network);
                     }
-                    continue;
                 }
-                _forced.Remove(job.Id);
-                StartJob(job, cfg);
+                if (why == null && !Directory.Exists(job.SourcePath)) why = "Zdrojová složka není dostupná";
+                if (why != null) { st.WaitingReason = why; continue; }
+
+                _forced.Remove(job.Id, out var tag);
+                StartJob(job, cfg, tag);
                 return;
             }
         }
     }
 
-    public void RunNow(string jobId)
+    public void RunNow(string jobId, string? tag = null)
     {
         var job = _config.Snapshot().FindJob(jobId) ?? throw new InvalidOperationException("Úloha neexistuje.");
-        lock (_gate) _forced.Add(job.Id);
+        lock (_gate) _forced[job.Id] = string.IsNullOrWhiteSpace(tag) ? null : tag.Trim();
         Tick();
     }
 
     public void RunAll()
     {
-        lock (_gate) foreach (var j in _config.Snapshot().Jobs.Where(j => j.Enabled)) _forced.Add(j.Id);
+        lock (_gate) foreach (var j in _config.Snapshot().Jobs.Where(j => j.Enabled)) _forced[j.Id] = null;
         Tick();
     }
 
@@ -134,91 +279,290 @@ public sealed class VaultEngine : IDisposable
         }
     }
 
-    private void StartJob(BackupJob job, AppConfig cfg)
+    public void SetPause(DateTime? untilUtc)
     {
-        var st = _state.For(job.Id);
-        st.Running = true; st.Progress = 0; st.CurrentItem = "Připojuji cíl…"; st.WaitingReason = null;
-        var cts = new CancellationTokenSource();
-        _currentCts = cts; _currentJobId = job.Id;
-        _current = Task.Run(() => ExecuteJob(job, cfg, cts.Token));
+        lock (_gate)
+        {
+            _state.PausedUntilUtc = untilUtc;
+            if (untilUtc != null) _forced.Clear();
+            SaveStateLocked();
+        }
+        _log(untilUtc == null ? "Zálohování obnoveno." : $"Zálohování pozastaveno do {(untilUtc == DateTime.MaxValue ? "odvolání" : untilUtc.Value.ToLocalTime().ToString("g"))}.");
+        Tick();
     }
 
-    private void ExecuteJob(BackupJob job, AppConfig cfg, CancellationToken ct)
+    private void StartJob(BackupJob job, AppConfig cfg, string? tag)
     {
         var st = _state.For(job.Id);
-        _log($"Start zálohy '{job.Name}' ({job.Mode})");
-        BackupOutcome? outcome = null;
-        RunResult result;
-        string message;
+        st.Running = true; st.Progress = 0; st.CurrentItem = "Připravuji…"; st.WaitingReason = null;
+        var cts = new CancellationTokenSource();
+        _currentCts = cts; _currentJobId = job.Id;
+        _current = Task.Run(() => ExecuteJob(job, cfg, tag, cts.Token));
+    }
+
+    private string? RepoPassword(BackupJob job) =>
+        job.Encryption.Enabled && job.Encryption.HasPassword ? _secrets.Unprotect(job.Encryption.ProtectedPassword!) : null;
+
+    private IBackupStorage OpenTargetStorage(BackupTarget target, BackupJob job)
+    {
+        var storage = _connector.Open(target);
+        if (target.BandwidthLimitKBps > 0) storage = new ThrottledStorage(storage, target.BandwidthLimitKBps);
+        return storage;
+    }
+
+    private static RunResult Worst(IEnumerable<RunResult> results)
+    {
+        var order = new[] { RunResult.Failed, RunResult.Cancelled, RunResult.Warning, RunResult.Success, RunResult.NoChanges, RunResult.None };
+        var list = results.ToList();
+        return order.FirstOrDefault(list.Contains, RunResult.None);
+    }
+
+    private void ExecuteJob(BackupJob job, AppConfig cfg, string? tag, CancellationToken ct)
+    {
+        var st = _state.For(job.Id);
+        var started = _utcNow();
+        _log($"Start zálohy '{job.Name}' ({job.Mode}, cílů: {job.TargetIds.Count}){(tag != null ? $" [{tag}]" : "")}");
+        var perTarget = new List<(string TargetName, RunResult Result, string Message)>();
+        bool anyReached = false;
+        ISourceSnapshot? shadow = null;
+
+        void SetLive(double p, string? item, double? speed = null) { lock (_gate) { st.Progress = p; st.CurrentItem = item; st.BytesPerSecond = speed; } }
+
         try
         {
-            var target = cfg.FindTarget(job.TargetId) ?? throw new InvalidOperationException("Úloha nemá nastavený cíl.");
-            string root;
-            try { root = _connector.Connect(target); }
-            catch (TargetUnavailableException ex)
+            // ---- pre command
+            if (!string.IsNullOrWhiteSpace(job.PreCommand))
             {
-                // Not a failure of the backup itself – wait and retry soon.
-                lock (_gate)
-                {
-                    st.Running = false; st.CurrentItem = null; st.WaitingReason = "Cíl nedostupný: " + ex.Message;
-                    st.LastAttemptUtc = _utcNow(); st.LastResult = RunResult.Failed; st.LastMessage = ex.Message;
-                    _currentCts = null; _currentJobId = null;
-                }
-                _log($"'{job.Name}': cíl nedostupný – {ex.Message}");
-                AddEventLocked(job, "Cíl zálohy není dostupný", ex.Message, RunResult.Failed, cfg);
-                SaveState();
-                return;
+                SetLive(0, "Spouštím příkaz před zálohou…");
+                var (code, output) = _commands.Run(job.PreCommand!, Env(job, null), TimeSpan.FromMinutes(30), ct);
+                _log($"  Příkaz před zálohou skončil s kódem {code}: {Trim(output)}");
+                if (code != 0) throw new InvalidOperationException($"Příkaz před zálohou selhal (kód {code}) – záloha neproběhla.");
             }
-            var syncProgress = new SyncProgress(p => { lock (_gate) { st.Progress = p.Fraction; st.CurrentItem = p.CurrentItem; } });
-            outcome = BackupEngine.Run(job, root, syncProgress, ct, _utcNow());
-            result = outcome.Result; message = outcome.Message;
-            foreach (var w in outcome.Warnings.Take(50)) _log($"  ! {w}");
-            InvalidateCache(job.Id);
+
+            // ---- shadow copy (shared by all targets)
+            string? sourceRoot = null;
+            if (job.UseShadowCopy)
+            {
+                SetLive(0, "Vytvářím stínovou kopii disku (VSS)…");
+                shadow = _snapshots.TryCreate(job.SourcePath, _log);
+                sourceRoot = shadow?.Root;
+            }
+
+            var targets = job.TargetIds.Select(cfg.FindTarget).Where(t => t != null).Cast<BackupTarget>().ToList();
+            for (int ti = 0; ti < targets.Count; ti++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var target = targets[ti];
+                TargetRunState ts;
+                lock (_gate) { ts = st.ForTarget(target.Id); st.CurrentTargetId = target.Id; }
+                var targetStarted = _utcNow();
+                string prefix = targets.Count > 1 ? $"[{target.Name}] " : "";
+                SetLive(0, prefix + "Připojuji cíl…");
+
+                IBackupStorage storage;
+                try { storage = OpenTargetStorage(target, job); }
+                catch (TargetUnavailableException ex)
+                {
+                    lock (_gate) { ts.LastResult = RunResult.Failed; ts.LastMessage = "Nedostupný: " + ex.Message; _targetsOnline[target.Id] = false; }
+                    perTarget.Add((target.Name, RunResult.Failed, "cíl nedostupný – " + ex.Message));
+                    _log($"  {prefix}cíl nedostupný – {ex.Message}");
+                    continue;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    lock (_gate) { ts.LastResult = RunResult.Failed; ts.LastMessage = ex.Message; }
+                    perTarget.Add((target.Name, RunResult.Failed, ex.Message));
+                    _log($"  {prefix}nelze otevřít cíl – {ex.Message}");
+                    continue;
+                }
+                anyReached = true;
+                lock (_gate) _targetsOnline[target.Id] = true;
+
+                using (storage)
+                {
+                    var scoped = storage.Sub(job.EffectiveSubfolder);
+                    BackupOutcome? outcome = null;
+                    RunResult result; string message;
+                    try
+                    {
+                        var ctx = new BackupContext
+                        {
+                            Job = job,
+                            Storage = scoped,
+                            SourceRoot = sourceRoot,
+                            FromShadowCopy = shadow != null,
+                            RepoPassword = RepoPassword(job),
+                            Tag = tag,
+                            Cancel = ct,
+                            NowUtc = _utcNow(),
+                            Progress = new SyncProgress(p => SetLive((ti + p.Fraction) / targets.Count, prefix + p.CurrentItem, p.BytesPerSecond)),
+                        };
+                        outcome = BackupEngine.Run(ctx);
+                        result = outcome.Result; message = outcome.Message;
+                        foreach (var w in outcome.Warnings.Take(50)) _log($"  ! {prefix}{w}");
+                        InvalidateCache(job.Id);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        result = RunResult.Failed; message = ex.Message;
+                        _log($"  {prefix}chyba: {ex}");
+                    }
+
+                    lock (_gate)
+                    {
+                        ts.LastResult = result; ts.LastMessage = message;
+                        if (outcome != null)
+                        {
+                            if (result != RunResult.Failed) ts.LastSuccessUtc = _utcNow();
+                            ts.SourceBytes = outcome.Stats.TotalBytes; ts.SourceFiles = outcome.Stats.FileCount;
+                            if (outcome.StoredBytesTotal > 0) ts.StoredBytes = outcome.StoredBytesTotal;
+                            if (job.Mode == BackupMode.Timeline) ts.SnapshotCount = outcome.SnapshotCount;
+                            if (outcome.Space != null) { ts.TargetFreeBytes = outcome.Space.FreeBytes; ts.TargetTotalBytes = outcome.Space.TotalBytes; }
+                        }
+                    }
+                    perTarget.Add((target.Name, result, message));
+                    _history.Add(new RunRecord
+                    {
+                        StartedUtc = targetStarted, DurationSeconds = (_utcNow() - targetStarted).TotalSeconds, Kind = RunKind.Backup,
+                        JobId = job.Id, JobName = job.Name, TargetId = target.Id, Result = result, Message = message,
+                        Added = outcome?.Stats.Added ?? 0, Modified = outcome?.Stats.Modified ?? 0, Deleted = outcome?.Stats.Deleted ?? 0,
+                        SourceBytes = outcome?.Stats.TotalBytes ?? 0, WrittenBytes = outcome?.Stats.StoredBytes ?? 0,
+                        StoredBytes = outcome?.StoredBytesTotal ?? 0, SnapshotId = outcome?.SnapshotId,
+                    });
+
+                    // ---- periodic verification
+                    if (result != RunResult.Failed && job.Mode == BackupMode.Timeline && job.VerifyEveryDays > 0
+                        && (ts.LastVerifyUtc == null || _utcNow() - ts.LastVerifyUtc > TimeSpan.FromDays(job.VerifyEveryDays)))
+                    {
+                        RunVerify(job, target, scoped, ts, p => SetLive((ti + p.Fraction) / targets.Count, prefix + "Kontrola: " + p.CurrentItem), ct);
+                    }
+                }
+            }
         }
-        catch (OperationCanceledException) { result = RunResult.Cancelled; message = "Záloha byla zrušena."; }
-        catch (Exception ex) { result = RunResult.Failed; message = ex.Message; _log($"Chyba zálohy '{job.Name}': {ex}"); }
+        catch (OperationCanceledException) { perTarget.Add(("", RunResult.Cancelled, "Záloha byla zrušena.")); }
+        catch (Exception ex) { perTarget.Add(("", RunResult.Failed, ex.Message)); _log($"Chyba zálohy '{job.Name}': {ex}"); }
+        finally
+        {
+            if (shadow != null) { try { shadow.Dispose(); } catch (Exception ex) { _log("Nelze smazat stínovou kopii: " + ex.Message); } }
+        }
+
+        var overall = Worst(perTarget.Select(p => p.Result));
+        // Partial success with several targets → warning, not failure
+        if (overall == RunResult.Failed && perTarget.Any(p => p.Result is RunResult.Success or RunResult.NoChanges or RunResult.Warning))
+            overall = RunResult.Warning;
+        string summary = perTarget.Count == 1 || perTarget.All(p => p.TargetName == "")
+            ? perTarget.LastOrDefault().Message ?? ""
+            : string.Join(" · ", perTarget.Select(p => p.TargetName == "" ? p.Message : $"{p.TargetName}: {p.Message}"));
+
+        // ---- post command
+        if (!string.IsNullOrWhiteSpace(job.PostCommand))
+        {
+            try
+            {
+                var (code, output) = _commands.Run(job.PostCommand!, Env(job, overall), TimeSpan.FromMinutes(30), CancellationToken.None);
+                _log($"  Příkaz po záloze skončil s kódem {code}: {Trim(output)}");
+            }
+            catch (Exception ex) { _log("  Příkaz po záloze selhal: " + ex.Message); }
+        }
 
         lock (_gate)
         {
             var now = _utcNow();
-            st.Running = false; st.Progress = 0; st.CurrentItem = null;
+            st.Running = false; st.Progress = 0; st.CurrentItem = null; st.CurrentTargetId = null; st.BytesPerSecond = null;
             st.LastAttemptUtc = now;
-            st.LastResult = result;
-            st.LastMessage = message;
-            if (result is RunResult.Success or RunResult.NoChanges or RunResult.Warning) st.LastSuccessUtc = now;
+            st.LastResult = overall;
+            st.LastMessage = summary;
+            if (overall is RunResult.Success or RunResult.NoChanges or RunResult.Warning) st.LastSuccessUtc = now;
+            if (!anyReached && overall == RunResult.Failed) st.WaitingReason = "Cíl nedostupný – zkusím to znovu";
             _currentCts = null; _currentJobId = null;
+            var title = overall switch
+            {
+                RunResult.Success => $"Záloha „{job.Name}“ hotová",
+                RunResult.NoChanges => $"Záloha „{job.Name}“ – beze změn",
+                RunResult.Warning => $"Záloha „{job.Name}“ s upozorněním",
+                RunResult.Cancelled => $"Záloha „{job.Name}“ zrušena",
+                _ => $"Záloha „{job.Name}“ selhala",
+            };
+            AddEvent(job.Id, title, summary, overall);
+            SaveStateLocked();
         }
-        _log($"Konec zálohy '{job.Name}': {result} – {message}");
-        var title = result switch
+        _log($"Konec zálohy '{job.Name}': {overall} – {summary} ({Format.Duration(_utcNow() - started)})");
+    }
+
+    private static Dictionary<string, string> Env(BackupJob job, RunResult? result)
+    {
+        var d = new Dictionary<string, string> { ["TIMEVAULT_JOB"] = job.Name, ["TIMEVAULT_SOURCE"] = job.SourcePath };
+        if (result != null) d["TIMEVAULT_RESULT"] = result.ToString()!;
+        return d;
+    }
+
+    private static string Trim(string s) { s = s.Trim().Replace("\r", "").Replace('\n', ' '); return s.Length > 300 ? s[..300] + "…" : s; }
+
+    private void RunVerify(BackupJob job, BackupTarget target, IBackupStorage scoped, TargetRunState ts, Action<BackupProgress> progress, CancellationToken ct)
+    {
+        var started = _utcNow();
+        RunResult result; string message;
+        try
         {
-            RunResult.Success => $"Záloha „{job.Name}“ hotová",
-            RunResult.NoChanges => $"Záloha „{job.Name}“ – beze změn",
-            RunResult.Warning => $"Záloha „{job.Name}“ hotová s upozorněním",
-            RunResult.Cancelled => $"Záloha „{job.Name}“ zrušena",
-            _ => $"Záloha „{job.Name}“ selhala",
-        };
-        AddEventLocked(job, title, message, result, cfg);
-        SaveState();
+            var repo = SnapshotRepository.Open(scoped, RepoPassword(job));
+            var v = repo.Verify(job.VerifyReadPercent, new SyncProgress(progress), ct);
+            result = v.Ok ? RunResult.Success : RunResult.Failed;
+            message = v.Message;
+            foreach (var p in v.Missing.Concat(v.Corrupt).Concat(v.Problems).Take(30)) _log("  ! kontrola: " + p);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) { result = RunResult.Failed; message = "Kontrola selhala: " + ex.Message; }
+        lock (_gate)
+        {
+            ts.LastVerifyUtc = _utcNow(); ts.LastVerifyResult = result; ts.LastVerifyMessage = message;
+            if (result == RunResult.Failed) AddEvent(job.Id, $"Kontrola zálohy „{job.Name}“ našla problém", message, RunResult.Failed);
+        }
+        _log($"  Kontrola '{job.Name}' → {target.Name}: {message}");
+        _history.Add(new RunRecord
+        {
+            StartedUtc = started, DurationSeconds = (_utcNow() - started).TotalSeconds, Kind = RunKind.Verify,
+            JobId = job.Id, JobName = job.Name, TargetId = target.Id, Result = result, Message = message,
+        });
+    }
+
+    /// <summary>Starts an on-demand verification of all targets of a timeline job.</summary>
+    public void StartVerify(string jobId)
+    {
+        var cfg = _config.Snapshot();
+        var job = cfg.FindJob(jobId) ?? throw new InvalidOperationException("Úloha neexistuje.");
+        if (job.Mode != BackupMode.Timeline) throw new InvalidOperationException("Kontrolu lze spustit jen pro časovou linku.");
+        var forced = Json.Clone(job);
+        forced.VerifyReadPercent = Math.Max(job.VerifyReadPercent, 10);
+        StartOperation(job, $"Kontrola „{job.Name}“", (progress, ct) =>
+        {
+            var results = new List<RunResult>();
+            foreach (var target in job.TargetIds.Select(cfg.FindTarget).Where(t => t != null).Cast<BackupTarget>())
+            {
+                using var storage = OpenTargetStorage(target, job);
+                TargetRunState ts;
+                lock (_gate) ts = _state.For(job.Id).ForTarget(target.Id);
+                RunVerify(forced, target, storage.Sub(job.EffectiveSubfolder), ts, progress, ct);
+                results.Add(ts.LastVerifyResult);
+            }
+            var r = Worst(results);
+            return (r, r == RunResult.Success ? "Kontrola dokončena – data jsou v pořádku." : "Kontrola našla problémy, podrobnosti v logu.");
+        });
     }
 
     private sealed class SyncProgress(Action<BackupProgress> a) : IProgress<BackupProgress> { public void Report(BackupProgress v) => a(v); }
 
     // =================================================================== events / state
 
-    private void AddEventLocked(BackupJob job, string title, string message, RunResult result, AppConfig cfg)
+    private void AddEvent(string jobId, string title, string message, RunResult result)
     {
-        lock (_gate) AddEvent(job, title, message, result);
-    }
-
-    private void AddEvent(BackupJob job, string title, string message, RunResult result)
-    {
-        _events.AddLast(new ServiceEvent { Seq = ++_seq, TimeUtc = _utcNow(), JobId = job.Id, Title = title, Message = message, Result = result });
+        _events.AddLast(new ServiceEvent { Seq = ++_seq, TimeUtc = _utcNow(), JobId = jobId, Title = title, Message = message, Result = result });
         while (_events.Count > 100) _events.RemoveFirst();
     }
 
-    private void SaveState()
+    private void SaveStateLocked()
     {
-        try { lock (_gate) JsonFile.Save(_statePath, _state); }
+        try { JsonFile.Save(_statePath, _state); }
         catch (Exception ex) { _log("Nelze uložit stav: " + ex.Message); }
     }
 
@@ -227,7 +571,6 @@ public sealed class VaultEngine : IDisposable
         lock (_gate)
         {
             var cfg = _config.Snapshot();
-            foreach (var j in cfg.Jobs) _state.For(j.Id);
             return new StatusInfo
             {
                 Version = Version,
@@ -236,142 +579,279 @@ public sealed class VaultEngine : IDisposable
                 Events = _events.ToList(),
                 Operation = _operation,
                 OperationProgress = _operationProgress,
+                PausedUntilUtc = _state.PausedUntilUtc,
+                TargetsOnline = new Dictionary<string, bool>(_targetsOnline),
             };
         }
     }
 
+    public List<RunRecord> GetRunHistory(string? jobId, int limit) => _history.Read(jobId, Math.Clamp(limit, 1, 5000));
+
     // =================================================================== config
 
-    /// <summary>Config for the UI – passwords are never sent back.</summary>
+    /// <summary>Config for the UI – secrets are never sent back.</summary>
     public AppConfig GetConfigForClient()
     {
         var cfg = _config.Snapshot();
-        foreach (var t in cfg.Targets) t.ProtectedPassword = t.HasPassword ? "***" : null;
+        foreach (var t in cfg.Targets)
+        {
+            t.ProtectedPassword = t.HasPassword ? "***" : null;
+            t.ProtectedPrivateKey = t.HasPrivateKey ? "***" : null;
+        }
+        foreach (var j in cfg.Jobs) j.Encryption.ProtectedPassword = j.Encryption.HasPassword ? "***" : null;
         return cfg;
     }
 
     public void SaveConfigFromClient(AppConfig incoming)
     {
         var current = _config.Snapshot();
-        foreach (var t in incoming.Targets) ApplyPassword(t, current.FindTarget(t.Id));
+        foreach (var t in incoming.Targets) ApplySecrets(t, current.FindTarget(t.Id));
+        foreach (var j in incoming.Jobs)
+        {
+            var old = current.FindJob(j.Id);
+            j.Encryption ??= new();
+            if (!string.IsNullOrEmpty(j.Encryption.NewPassword)) j.Encryption.ProtectedPassword = _secrets.Protect(j.Encryption.NewPassword);
+            else j.Encryption.ProtectedPassword = old?.Encryption.ProtectedPassword;
+            j.Encryption.NewPassword = null;
+            if (j.Encryption.Enabled && string.IsNullOrEmpty(j.Encryption.ProtectedPassword))
+                throw new InvalidOperationException($"Úloha „{j.Name}“: šifrování je zapnuté, ale chybí heslo.");
+        }
         _config.Save(incoming);
+        lock (_gate) _lastOnlineCheck = DateTime.MinValue;
         Tick();
     }
 
-    private void ApplyPassword(BackupTarget t, BackupTarget? existing)
+    private void ApplySecrets(BackupTarget t, BackupTarget? existing)
     {
-        if (t.NewPassword != null)
-            t.ProtectedPassword = t.NewPassword.Length == 0 ? null : _secrets.Protect(t.NewPassword);
-        else
-            t.ProtectedPassword = existing?.ProtectedPassword;
-        t.NewPassword = null;
+        if (t.NewPassword != null) t.ProtectedPassword = t.NewPassword.Length == 0 ? null : _secrets.Protect(t.NewPassword);
+        else t.ProtectedPassword = existing?.ProtectedPassword;
+        if (t.NewPrivateKey != null) t.ProtectedPrivateKey = t.NewPrivateKey.Length == 0 ? null : _secrets.Protect(t.NewPrivateKey);
+        else t.ProtectedPrivateKey = existing?.ProtectedPrivateKey;
+        // host key pinning survives edits unless the host changed
+        if (existing != null && (existing.Host != t.Host || existing.Port != t.Port)) t.HostKeyFingerprint = null;
+        else t.HostKeyFingerprint ??= existing?.HostKeyFingerprint;
+        t.NewPassword = null; t.NewPrivateKey = null;
     }
 
     public string TestTarget(BackupTarget t)
     {
         var existing = _config.Snapshot().FindTarget(t.Id);
         var copy = Json.Clone(t);
-        copy.NewPassword = t.NewPassword;
-        ApplyPassword(copy, existing);
-        var root = _connector.Connect(copy);
-        var probe = Path.Combine(root, ".timevault-test-" + Guid.NewGuid().ToString("N")[..6]);
-        File.WriteAllText(probe, "ok");
-        File.Delete(probe);
-        return $"Připojení funguje, do {root} lze zapisovat.";
+        copy.NewPassword = t.NewPassword; copy.NewPrivateKey = t.NewPrivateKey;
+        ApplySecrets(copy, existing);
+        using var storage = _connector.Open(copy);
+        var probe = $".timevault-test-{Guid.NewGuid():N}"[..24];
+        storage.WriteAllBytes(probe, "ok"u8.ToArray());
+        var back = storage.ReadAllBytes(probe);
+        storage.Delete(probe);
+        if (back.Length != 2) throw new IOException("Zapsaná data nejdou přečíst zpět.");
+        var space = storage.GetSpace();
+        // persist a host key learned during the test (SFTP trust on first use)
+        if (existing != null && copy.HostKeyFingerprint != null && existing.HostKeyFingerprint == null)
+        {
+            var cfg = _config.Snapshot();
+            var target = cfg.FindTarget(t.Id);
+            if (target != null) { target.HostKeyFingerprint = copy.HostKeyFingerprint; _config.Save(cfg); }
+        }
+        return $"Připojení funguje – zápis i čtení na {storage.Location} je OK."
+               + (space != null ? $"\nVolné místo: {Format.Bytes(space.FreeBytes)} z {Format.Bytes(space.TotalBytes)}." : "");
     }
 
     // =================================================================== timeline queries
 
-    private SnapshotRepository OpenRepo(string jobId, out BackupJob job)
+    private (IBackupStorage Root, IBackupStorage Scoped, BackupJob Job) OpenJobStorage(string jobId, string? targetId)
     {
         var cfg = _config.Snapshot();
-        job = cfg.FindJob(jobId) ?? throw new InvalidOperationException("Úloha neexistuje.");
-        if (job.Mode != BackupMode.Timeline) throw new InvalidOperationException("Úloha nemá zapnutou časovou linku.");
-        var target = cfg.FindTarget(job.TargetId) ?? throw new InvalidOperationException("Úloha nemá cíl.");
-        var root = _connector.Connect(target);
-        return new SnapshotRepository(Path.Combine(root, job.EffectiveSubfolder));
+        var job = cfg.FindJob(jobId) ?? throw new InvalidOperationException("Úloha neexistuje.");
+        var tid = targetId ?? job.TargetIds.FirstOrDefault() ?? throw new InvalidOperationException("Úloha nemá cíl.");
+        var target = cfg.FindTarget(tid) ?? throw new InvalidOperationException("Cíl neexistuje.");
+        var root = OpenTargetStorage(target, job);
+        return (root, root.Sub(job.EffectiveSubfolder), job);
     }
 
-    private SnapshotManifest LoadCached(string jobId, SnapshotRepository repo, string snapshotId)
+    private SnapshotManifest LoadCached(string key, SnapshotRepository repo, string snapshotId)
     {
-        var key = jobId + "|" + snapshotId;
-        if (_manifestCache.TryGetValue(key, out var hit)) return hit.M;
+        key = key + "|" + snapshotId;
+        lock (_manifestCache)
+        {
+            if (_manifestCache.TryGetValue(key, out var hit)) return hit.M;
+        }
         var m = repo.LoadSnapshot(snapshotId);
-        _manifestCache[key] = (DateTime.UtcNow, m);
-        if (_manifestCache.Count > 8)
-            foreach (var old in _manifestCache.OrderBy(kv => kv.Value.Loaded).Take(_manifestCache.Count - 8).ToList())
-                _manifestCache.TryRemove(old.Key, out _);
+        lock (_manifestCache)
+        {
+            _manifestCache[key] = (DateTime.UtcNow, m);
+            foreach (var old in _manifestCache.OrderBy(kv => kv.Value.Loaded).Take(Math.Max(0, _manifestCache.Count - 8)).ToList())
+                _manifestCache.Remove(old.Key);
+        }
         return m;
     }
 
     private void InvalidateCache(string jobId)
     {
-        foreach (var k in _manifestCache.Keys.Where(k => k.StartsWith(jobId + "|")).ToList()) _manifestCache.TryRemove(k, out _);
+        lock (_manifestCache)
+            foreach (var k in _manifestCache.Keys.Where(k => k.StartsWith(jobId + "|")).ToList()) _manifestCache.Remove(k);
     }
 
-    public List<SnapshotSummary> ListSnapshots(string jobId)
+    private T WithRepo<T>(SnapshotRef r, Func<SnapshotRepository, BackupJob, string, T> f)
     {
-        var repo = OpenRepo(jobId, out _);
-        var list = repo.ListSnapshots();
-        list.Reverse(); // newest first
-        return list;
+        var (root, scoped, job) = OpenJobStorage(r.JobId, r.TargetId);
+        using (root)
+        {
+            var repo = SnapshotRepository.Open(scoped, RepoPassword(job));
+            return f(repo, job, $"{job.Id}|{r.TargetId ?? job.TargetIds.FirstOrDefault()}");
+        }
+    }
+
+    public List<SnapshotSummary> ListSnapshots(SnapshotRef r)
+    {
+        var (root, scoped, job) = OpenJobStorage(r.JobId, r.TargetId);
+        using (root)
+        {
+            if (job.Mode == BackupMode.Mirror)
+            {
+                var st = _state.For(job.Id);
+                var ts = st.Targets.FirstOrDefault(t => t.TargetId == (r.TargetId ?? job.TargetIds.FirstOrDefault()));
+                return new()
+                {
+                    new SnapshotSummary
+                    {
+                        Id = Timeline.MirrorSnapshotId,
+                        CreatedUtc = ts?.LastSuccessUtc ?? st.LastSuccessUtc ?? DateTime.UtcNow,
+                        Stats = new SnapshotStats { FileCount = ts?.SourceFiles ?? 0, TotalBytes = ts?.SourceBytes ?? 0 },
+                        Tag = "Aktuální stav zrcadla",
+                    },
+                };
+            }
+            if (!SnapshotRepository.Exists(scoped)) return new();
+            var list = SnapshotRepository.Open(scoped, RepoPassword(job)).ListSnapshots();
+            list.Reverse(); // newest first
+            return list;
+        }
     }
 
     public List<BrowseItem> Browse(SnapshotRef r)
     {
-        var repo = OpenRepo(r.JobId, out _);
-        return Timeline.Browse(LoadCached(r.JobId, repo, r.SnapshotId), r.Path);
+        if (r.SnapshotId == Timeline.MirrorSnapshotId)
+        {
+            var (root, scoped, _) = OpenJobStorage(r.JobId, r.TargetId);
+            using (root) return BackupEngine.BrowseMirror(scoped, r.Path);
+        }
+        return WithRepo(r, (repo, _, key) => Timeline.Browse(LoadCached(key, repo, r.SnapshotId), r.Path));
+    }
+
+    public List<BrowseItem> Search(SnapshotRef r)
+    {
+        if (r.SnapshotId == Timeline.MirrorSnapshotId)
+        {
+            var (root, scoped, _) = OpenJobStorage(r.JobId, r.TargetId);
+            using (root)
+            {
+                var q = r.Query ?? "";
+                return scoped.List("", true).Where(i => !i.Path.StartsWith(BackupEngine.MirrorMetaDir + "/") && i.Path.Contains(q, StringComparison.OrdinalIgnoreCase))
+                    .Take(500).Select(i => new BrowseItem { Name = i.Path[(i.Path.LastIndexOf('/') + 1)..], Path = i.Path, Size = i.Size, ModifiedUtc = i.ModifiedUtc }).ToList();
+            }
+        }
+        return WithRepo(r, (repo, _, key) => Timeline.Search(LoadCached(key, repo, r.SnapshotId), r.Query ?? ""));
     }
 
     public List<FileChange> Changes(SnapshotRef r)
     {
-        var repo = OpenRepo(r.JobId, out _);
-        var ids = repo.ListSnapshotIds();
-        var idx = ids.IndexOf(r.SnapshotId);
-        if (idx < 0) throw new InvalidOperationException("Záloha neexistuje.");
-        var newer = LoadCached(r.JobId, repo, r.SnapshotId);
-        var older = idx > 0 ? LoadCached(r.JobId, repo, ids[idx - 1]) : null;
-        return Timeline.Diff(older, newer);
+        if (r.SnapshotId == Timeline.MirrorSnapshotId) return new();
+        return WithRepo(r, (repo, _, key) =>
+        {
+            var ids = repo.ListSnapshotIds();
+            var idx = ids.IndexOf(r.SnapshotId);
+            if (idx < 0) throw new InvalidOperationException("Záloha neexistuje.");
+            var newer = LoadCached(key, repo, r.SnapshotId);
+            var older = idx > 0 ? LoadCached(key, repo, ids[idx - 1]) : null;
+            return Timeline.Diff(older, newer);
+        });
     }
 
     public List<FileVersion> History(SnapshotRef r)
     {
-        var repo = OpenRepo(r.JobId, out _);
-        return Timeline.History(repo, r.Path ?? "", id => LoadCached(r.JobId, repo, id));
+        if (r.SnapshotId == Timeline.MirrorSnapshotId) return new();
+        return WithRepo(r, (repo, _, key) => Timeline.History(repo, r.Path ?? "", id => LoadCached(key, repo, id)));
     }
 
-    /// <summary>Starts a restore in the background (shares the single worker slot with backups).</summary>
-    public void StartRestore(RestoreRequest req)
+    public void ChangeRepoPassword(RepoPasswordChange req)
     {
-        var repo = OpenRepo(req.JobId, out var job);
-        var dest = string.IsNullOrWhiteSpace(req.Destination) ? job.SourcePath : req.Destination!;
+        var cfg = _config.Snapshot();
+        var job = cfg.FindJob(req.JobId) ?? throw new InvalidOperationException("Úloha neexistuje.");
+        var old = RepoPassword(job) ?? throw new InvalidOperationException("Úloha není šifrovaná.");
+        if (IsBusy) throw new InvalidOperationException("Právě běží záloha, zkus to za chvíli.");
+        foreach (var tid in job.TargetIds)
+        {
+            var target = cfg.FindTarget(tid);
+            if (target == null) continue;
+            using var storage = OpenTargetStorage(target, job);
+            var scoped = storage.Sub(job.EffectiveSubfolder);
+            if (!SnapshotRepository.Exists(scoped)) continue;
+            SnapshotRepository.Open(scoped, old).ChangePassword(old, req.NewPassword);
+        }
+        job.Encryption.ProtectedPassword = _secrets.Protect(req.NewPassword);
+        _config.Save(cfg);
+        _log($"Heslo šifrované zálohy '{job.Name}' bylo změněno.");
+    }
+
+    /// <summary>Runs a background operation in the single worker slot.</summary>
+    private void StartOperation(BackupJob job, string title, Func<Action<BackupProgress>, CancellationToken, (RunResult, string)> work)
+    {
         lock (_gate)
         {
             if (_current is { IsCompleted: false }) throw new InvalidOperationException("Právě probíhá jiná záloha nebo obnova, zkus to za chvíli.");
             var cts = new CancellationTokenSource();
             _currentCts = cts; _currentJobId = job.Id;
-            _operation = $"Obnova „{job.Name}“ ze zálohy {req.SnapshotId}";
+            _operation = title;
             _operationProgress = 0;
             _current = Task.Run(() =>
             {
                 RunResult result; string msg;
-                try
-                {
-                    var m = repo.LoadSnapshot(req.SnapshotId);
-                    var o = Timeline.Restore(repo, m, req, dest, new SyncProgress(p => { lock (_gate) _operationProgress = p.Fraction; }), cts.Token);
-                    foreach (var e in o.Errors.Take(50)) _log("  ! " + e);
-                    result = o.Errors.Count > 0 ? RunResult.Warning : RunResult.Success; msg = o.Message + $" → {dest}";
-                }
-                catch (OperationCanceledException) { result = RunResult.Cancelled; msg = "Obnova zrušena."; }
-                catch (Exception ex) { result = RunResult.Failed; msg = ex.Message; _log("Chyba obnovy: " + ex); }
-                _log($"Obnova '{job.Name}' {req.SnapshotId}: {result} – {msg}");
+                try { (result, msg) = work(p => { lock (_gate) _operationProgress = p.Fraction; }, cts.Token); }
+                catch (OperationCanceledException) { result = RunResult.Cancelled; msg = "Zrušeno."; }
+                catch (Exception ex) { result = RunResult.Failed; msg = ex.Message; _log($"Chyba ({title}): {ex}"); }
+                _log($"{title}: {result} – {msg}");
                 lock (_gate)
                 {
                     _operation = null; _operationProgress = 0; _currentCts = null; _currentJobId = null;
-                    AddEvent(job, result == RunResult.Success ? "Obnova dokončena" : "Obnova skončila s chybou", msg, result);
+                    AddEvent(job.Id, title + (result is RunResult.Success ? " – hotovo" : " – problém"), msg, result);
+                    SaveStateLocked();
                 }
             });
         }
+    }
+
+    /// <summary>Starts a restore in the background (shares the single worker slot with backups).</summary>
+    public void StartRestore(RestoreRequest req)
+    {
+        var cfg = _config.Snapshot();
+        var job = cfg.FindJob(req.JobId) ?? throw new InvalidOperationException("Úloha neexistuje.");
+        var dest = string.IsNullOrWhiteSpace(req.Destination) ? job.SourcePath : req.Destination!;
+        var started = _utcNow();
+        StartOperation(job, $"Obnova „{job.Name}“", (progress, ct) =>
+        {
+            var (root, scoped, _) = OpenJobStorage(req.JobId, req.TargetId);
+            using (root)
+            {
+                RestoreOutcome o;
+                if (req.SnapshotId == Timeline.MirrorSnapshotId)
+                    o = Timeline.RestoreMirror(scoped, req, dest, new SyncProgress(progress), ct);
+                else
+                {
+                    var repo = SnapshotRepository.Open(scoped, RepoPassword(job));
+                    o = Timeline.Restore(repo, repo.LoadSnapshot(req.SnapshotId), req, dest, new SyncProgress(progress), ct);
+                }
+                foreach (var e in o.Errors.Take(50)) _log("  ! " + e);
+                var result = o.Errors.Count > 0 ? RunResult.Warning : RunResult.Success;
+                _history.Add(new RunRecord
+                {
+                    StartedUtc = started, DurationSeconds = (_utcNow() - started).TotalSeconds, Kind = RunKind.Restore,
+                    JobId = job.Id, JobName = job.Name, TargetId = req.TargetId, Result = result, Message = o.Message, WrittenBytes = o.Bytes,
+                    SnapshotId = req.SnapshotId,
+                });
+                return (result, o.Message + $" → {dest}");
+            }
+        });
     }
 
     // =================================================================== IPC
@@ -384,29 +864,32 @@ public sealed class VaultEngine : IDisposable
             case Commands.GetStatus: return IpcResponse.Success(GetStatus());
             case Commands.GetConfig: return IpcResponse.Success(GetConfigForClient());
             case Commands.SaveConfig: SaveConfigFromClient(req.Get<AppConfig>()); return IpcResponse.Success();
-            case Commands.RunNow: RunNow(req.Get<JobRef>().JobId); return IpcResponse.Success();
+            case Commands.RunNow: { var r = req.Get<JobRef>(); RunNow(r.JobId, r.Tag); return IpcResponse.Success(); }
             case Commands.RunAll: RunAll(); return IpcResponse.Success();
             case Commands.Cancel: Cancel(req.Payload is null ? null : req.Get<JobRef>().JobId); return IpcResponse.Success();
+            case Commands.Verify: StartVerify(req.Get<JobRef>().JobId); return IpcResponse.Success();
+            case Commands.SetPause: SetPause(req.Payload is null ? null : req.Get<PauseRequest>().UntilUtc); return IpcResponse.Success();
             case Commands.TestTarget: return IpcResponse.Success(TestTarget(req.Get<TargetTestRequest>().Target));
-            case Commands.ListSnapshots: return IpcResponse.Success(ListSnapshots(req.Get<JobRef>().JobId));
+            case Commands.ListSnapshots: return IpcResponse.Success(ListSnapshots(req.Get<SnapshotRef>()));
             case Commands.Browse: return IpcResponse.Success(Browse(req.Get<SnapshotRef>()));
+            case Commands.Search: return IpcResponse.Success(Search(req.Get<SnapshotRef>()));
             case Commands.Changes: return IpcResponse.Success(Changes(req.Get<SnapshotRef>()));
             case Commands.History: return IpcResponse.Success(History(req.Get<SnapshotRef>()));
             case Commands.Restore: StartRestore(req.Get<RestoreRequest>()); return IpcResponse.Success();
+            case Commands.ChangeRepoPassword: ChangeRepoPassword(req.Get<RepoPasswordChange>()); return IpcResponse.Success();
+            case Commands.GetRunHistory: { var q = req.Payload is null ? new HistoryQuery() : req.Get<HistoryQuery>(); return IpcResponse.Success(GetRunHistory(q.JobId, q.Limit)); }
             case Commands.ReportIdle: IdleReported?.Invoke(TimeSpan.FromSeconds(req.Get<IdleReport>().IdleSeconds)); return IpcResponse.Success();
             case Commands.GetLog: return IpcResponse.Success(LogProvider?.Invoke() ?? "");
-            default: return IpcResponse.Fail("Neznámý příkaz: " + req.Command);
         }
+        if (ExtraHandler != null && await ExtraHandler(req, ct) is { } extra) return extra;
+        return IpcResponse.Fail("Neznámý příkaz: " + req.Command);
     }
-
-    public event Action<TimeSpan>? IdleReported;
-    public Func<string>? LogProvider { get; set; }
 
     public void Dispose()
     {
         Cancel(null);
         try { _current?.Wait(TimeSpan.FromSeconds(15)); } catch { }
-        SaveState();
+        lock (_gate) SaveStateLocked();
     }
 
     public void WaitForIdle(TimeSpan timeout)

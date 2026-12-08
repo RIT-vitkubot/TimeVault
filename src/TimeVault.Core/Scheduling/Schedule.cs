@@ -20,7 +20,7 @@ public static class ScheduleCalculator
         DateTime? due = s.Kind switch
         {
             ScheduleKind.Manual => null,
-            ScheduleKind.Interval => lastSuccess is null ? nowLocal : lastSuccess.Value.AddMinutes(s.IntervalMinutes),
+            ScheduleKind.Interval or ScheduleKind.OnTargetConnected => lastSuccess is null ? nowLocal : lastSuccess.Value.AddMinutes(s.IntervalMinutes),
             ScheduleKind.Daily or ScheduleKind.Weekly => NextSlot(job, lastSuccess, nowLocal),
             _ => null,
         };
@@ -88,14 +88,18 @@ public interface ISystemProbe
     bool IsProcessRunning(string name);
     /// <summary>How long the user has been idle, or null when unknown (nobody logged in / tray not running).</summary>
     TimeSpan? UserIdle { get; }
+    /// <summary>True when the active internet connection is metered (mobile hotspot, data cap).</summary>
+    bool IsMeteredNetwork();
 }
 
 public static class ConditionEvaluator
 {
     /// <summary>Returns null when the job may run, otherwise a human readable reason (Czech) why it waits.</summary>
-    public static string? WhyNot(BackupJob job, ISystemProbe probe, DateTime nowLocal)
+    public static string? WhyNot(BackupJob job, ISystemProbe probe, DateTime nowLocal, bool usesNetworkTarget = false)
     {
         var c = job.Conditions;
+        if (usesNetworkTarget && c.SkipOnMeteredNetwork && probe.IsMeteredNetwork())
+            return "Čeká – připojení je účtované po datech (mobilní data)";
         if (c.UseTimeWindow && !ScheduleCalculator.InWindow(c.WindowFrom, c.WindowTo, nowLocal))
             return $"Čeká na časové okno {c.WindowFrom}–{c.WindowTo}";
 

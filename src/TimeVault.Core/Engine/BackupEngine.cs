@@ -1,9 +1,30 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using System.Text.Json;
 using TimeVault.Core.Config;
+using TimeVault.Core.Storage;
 
 namespace TimeVault.Core.Engine;
 
-public sealed record BackupProgress(double Fraction, string? CurrentItem);
+public sealed record BackupProgress(double Fraction, string? CurrentItem, double? BytesPerSecond = null);
+
+/// <summary>Everything one backup run of one job to one target needs.</summary>
+public sealed class BackupContext
+{
+    public required BackupJob Job { get; init; }
+    /// <summary>Storage already scoped to the job's subfolder on the target.</summary>
+    public required IBackupStorage Storage { get; init; }
+    /// <summary>Folder to read from – the job's source, or the same folder inside a VSS shadow copy.</summary>
+    public string? SourceRoot { get; init; }
+    public bool FromShadowCopy { get; init; }
+    public string? RepoPassword { get; init; }
+    public string? Tag { get; init; }
+    public IProgress<BackupProgress>? Progress { get; init; }
+    public CancellationToken Cancel { get; init; }
+    public DateTime NowUtc { get; init; } = DateTime.UtcNow;
+
+    public string Source => SourceRoot ?? Job.SourcePath;
+}
 
 public sealed class BackupOutcome
 {
@@ -12,6 +33,10 @@ public sealed class BackupOutcome
     public SnapshotStats Stats { get; set; } = new();
     public string? SnapshotId { get; set; }
     public List<string> Warnings { get; } = new();
+    /// <summary>Space used on the target by this job after the run.</summary>
+    public long StoredBytesTotal { get; set; }
+    public int SnapshotCount { get; set; }
+    public StorageSpace? Space { get; set; }
 }
 
 public static class BackupEngine
@@ -25,44 +50,71 @@ public static class BackupEngine
         BufferSize = 1 << 16,
     };
 
-    public static BackupOutcome Run(BackupJob job, string targetRoot, IProgress<BackupProgress>? progress = null, CancellationToken ct = default, DateTime? nowUtc = null)
+    public static BackupOutcome Run(BackupContext ctx) =>
+        ctx.Job.Mode == BackupMode.Timeline ? RunTimeline(ctx) : RunMirror(ctx);
+
+    private static ScanResult ScanSource(BackupContext ctx, BackupOutcome outcome)
     {
-        var destination = Path.Combine(targetRoot, job.EffectiveSubfolder);
-        return job.Mode == BackupMode.Timeline
-            ? RunTimeline(job, destination, progress, ct, nowUtc ?? DateTime.UtcNow)
-            : RunMirror(job, destination, progress, ct);
+        ctx.Progress?.Report(new BackupProgress(0, "Prohledávám složku…"));
+        var scan = FileScanner.Scan(ctx.Source, new ExcludeMatcher(ctx.Job.Excludes), ctx.Cancel);
+        outcome.Warnings.AddRange(scan.Warnings);
+        if (ctx.Job.MaxFileSizeMB > 0)
+        {
+            long max = ctx.Job.MaxFileSizeMB * 1024L * 1024L;
+            int removed = scan.Files.RemoveAll(f => f.Size > max);
+            outcome.Stats.SkippedFiles += removed;
+        }
+        outcome.Stats.SkippedFiles += scan.SkippedOnlineOnly;
+        return scan;
+    }
+
+    /// <summary>Progress with a smoothed transfer speed.</summary>
+    private sealed class Meter(BackupContext ctx, long total)
+    {
+        private readonly Stopwatch _sw = Stopwatch.StartNew();
+        private long _done;
+        private long _transferred;
+        public void Done(long bytes) => _done += bytes;
+        public void Transferred(long bytes) => _transferred += bytes;
+        public void Report(string? item)
+        {
+            var secs = _sw.Elapsed.TotalSeconds;
+            ctx.Progress?.Report(new BackupProgress(Math.Min(1, _done / (double)Math.Max(1, total)), item,
+                secs > 2 ? _transferred / secs : null));
+        }
     }
 
     // =====================================================================================
     // Timeline
     // =====================================================================================
 
-    public static BackupOutcome RunTimeline(BackupJob job, string repoRoot, IProgress<BackupProgress>? progress, CancellationToken ct, DateTime nowUtc)
+    public static BackupOutcome RunTimeline(BackupContext ctx)
     {
         var sw = Stopwatch.StartNew();
+        var job = ctx.Job;
+        var ct = ctx.Cancel;
         var outcome = new BackupOutcome();
-        var repo = new SnapshotRepository(repoRoot);
-        repo.EnsureCreated(job);
+        var repo = SnapshotRepository.OpenOrCreate(ctx.Storage, job, ctx.RepoPassword);
         using var _ = repo.Lock();
 
-        progress?.Report(new BackupProgress(0, "Prohledávám složku…"));
-        var scan = FileScanner.Scan(job.SourcePath, new ExcludeMatcher(job.Excludes), ct);
-        outcome.Warnings.AddRange(scan.Warnings);
-
+        var scan = ScanSource(ctx, outcome);
         var previous = repo.LoadLatest();
         var prevByPath = previous?.Files.ToDictionary(f => f.Path, StringComparer.Ordinal) ?? new();
-        var known = repo.ListObjects();
+        var known = repo.ListObjects().Keys.ToHashSet(StringComparer.Ordinal);
 
         var manifest = new SnapshotManifest
         {
             JobId = job.Id,
             JobName = job.Name,
-            CreatedUtc = nowUtc,
+            CreatedUtc = ctx.NowUtc,
             SourcePath = job.SourcePath,
             Directories = scan.Directories,
+            Tag = ctx.Tag,
+            ShadowCopy = ctx.FromShadowCopy,
         };
         var stats = manifest.Stats;
-        long totalBytes = Math.Max(1, scan.TotalBytes), doneBytes = 0;
+        stats.SkippedFiles = outcome.Stats.SkippedFiles;
+        var meter = new Meter(ctx, scan.TotalBytes);
 
         foreach (var file in scan.Files)
         {
@@ -73,41 +125,43 @@ public static class BackupEngine
             if (prev != null && prev.Size == file.Size && prev.ModifiedUtc == file.ModifiedUtc && prev.Chunks.All(known.Contains))
             {
                 manifest.Files.Add(prev);
-                doneBytes += file.Size;
+                meter.Done(file.Size);
                 continue;
             }
 
-            progress?.Report(new BackupProgress(doneBytes / (double)totalBytes, file.RelativePath));
+            meter.Report(file.RelativePath);
             var entry = new SnapshotEntry { Path = file.RelativePath, Size = 0, ModifiedUtc = file.ModifiedUtc, Attributes = file.Attributes };
             try
             {
                 using var fs = new FileStream(file.FullPath, ReadShared);
                 Chunker.Split(fs, chunk =>
                 {
-                    var hash = SnapshotRepository.Hash(chunk.Span);
-                    if (known.Add(hash))
+                    var id = repo.ChunkId(chunk.Span);
+                    if (!known.Contains(id))
                     {
-                        long written = repo.PutObject(hash, chunk.Span);
+                        long written = repo.PutObject(id, chunk.Span, ct);
+                        known.Add(id);
                         stats.StoredBytes += written;
-                        if (written > 0) stats.NewChunks++;
+                        stats.NewChunks++;
+                        meter.Transferred(written);
                     }
-                    entry.Chunks.Add(hash);
+                    entry.Chunks.Add(id);
                     entry.Size += chunk.Length;
-                    doneBytes += chunk.Length;
-                    progress?.Report(new BackupProgress(Math.Min(1, doneBytes / (double)totalBytes), file.RelativePath));
+                    meter.Done(chunk.Length);
+                    meter.Report(file.RelativePath);
                 }, ct);
                 manifest.Files.Add(entry);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && ex is not OperationCanceledException)
+            catch (Exception ex) when (IsFileError(ex))
             {
-                if (ex is DirectoryNotFoundException && !Directory.Exists(job.SourcePath)) throw;
+                if (!Directory.Exists(ctx.Source)) throw new DirectoryNotFoundException($"Zdrojová složka zmizela: {job.SourcePath}");
                 if (prev != null)
                 {
                     manifest.Files.Add(prev); // keep the last good version rather than losing the file
                     outcome.Warnings.Add($"{file.RelativePath}: nelze přečíst ({ex.Message}) – ponechána předchozí verze.");
                 }
                 else outcome.Warnings.Add($"{file.RelativePath}: nelze přečíst ({ex.Message}) – přeskočeno.");
-                doneBytes += file.Size;
+                meter.Done(file.Size);
             }
         }
 
@@ -127,93 +181,148 @@ public static class BackupEngine
         bool dirsChanged = previous == null || !previous.Directories.SequenceEqual(manifest.Directories);
         bool noChanges = previous != null && stats.Added == 0 && stats.Modified == 0 && stats.Deleted == 0 && !dirsChanged;
 
-        if (noChanges && job.Conditions.SkipIfNoChanges)
+        if (noChanges && job.Conditions.SkipIfNoChanges && ctx.Tag == null)
         {
             stats.DurationSeconds = sw.Elapsed.TotalSeconds;
             outcome.Stats = stats;
             outcome.Result = outcome.Warnings.Count > 0 ? RunResult.Warning : RunResult.NoChanges;
             outcome.Message = "Beze změn – nová záloha nebyla potřeba." + WarnSuffix(outcome);
+            FillTotals(repo, outcome);
             return outcome;
         }
 
-        progress?.Report(new BackupProgress(1, "Ukládám záznam zálohy…"));
-        manifest.Id = repo.NewSnapshotId(nowUtc);
+        ctx.Progress?.Report(new BackupProgress(1, "Ukládám záznam zálohy…"));
+        manifest.Id = repo.NewSnapshotId(ctx.NowUtc);
         stats.DurationSeconds = sw.Elapsed.TotalSeconds;
         repo.SaveSnapshot(manifest);
         outcome.SnapshotId = manifest.Id;
 
-        progress?.Report(new BackupProgress(1, "Mažu staré zálohy…"));
-        var prune = repo.Prune(job.KeepSnapshots, job.KeepDays, nowUtc, ct);
+        ctx.Progress?.Report(new BackupProgress(1, "Mažu staré zálohy…"));
+        var prune = repo.Prune(job.Retention, ctx.NowUtc, ct);
 
         outcome.Stats = stats;
         outcome.Result = outcome.Warnings.Count > 0 ? RunResult.Warning : RunResult.Success;
         outcome.Message = $"Záloha {manifest.Id}: +{stats.Added} ~{stats.Modified} −{stats.Deleted}, zapsáno {Format.Bytes(stats.StoredBytes)}"
                           + (prune.SnapshotsDeleted > 0 ? $", smazáno {prune.SnapshotsDeleted} starých záloh ({Format.Bytes(prune.BytesFreed)})" : "")
                           + WarnSuffix(outcome);
+        FillTotals(repo, outcome);
         return outcome;
+    }
+
+    private static void FillTotals(SnapshotRepository repo, BackupOutcome o)
+    {
+        try
+        {
+            o.StoredBytesTotal = repo.StoredBytes();
+            o.SnapshotCount = repo.ListSnapshotIds().Count;
+            o.Space = repo.Storage.GetSpace();
+        }
+        catch { /* statistics are best effort */ }
     }
 
     // =====================================================================================
     // Mirror
     // =====================================================================================
 
-    public static BackupOutcome RunMirror(BackupJob job, string destRoot, IProgress<BackupProgress>? progress, CancellationToken ct)
+    public const string MirrorMetaDir = ".timevault";
+    private const string MirrorIndex = MirrorMetaDir + "/mirror-index.json.gz";
+
+    private sealed class MirrorEntry
+    {
+        public long Size { get; set; }
+        public DateTime ModifiedUtc { get; set; }
+    }
+
+    public static BackupOutcome RunMirror(BackupContext ctx)
     {
         var sw = Stopwatch.StartNew();
+        var job = ctx.Job;
+        var ct = ctx.Cancel;
+        var storage = ctx.Storage;
         var outcome = new BackupOutcome();
         var stats = outcome.Stats;
-        Directory.CreateDirectory(destRoot);
+        using var _ = storage.Lock(MirrorMetaDir + "/lock");
 
-        progress?.Report(new BackupProgress(0, "Prohledávám složku…"));
+        var scan = ScanSource(ctx, outcome);
         var excludes = new ExcludeMatcher(job.Excludes);
-        var scan = FileScanner.Scan(job.SourcePath, excludes, ct);
-        outcome.Warnings.AddRange(scan.Warnings);
 
-        foreach (var d in scan.Directories) Directory.CreateDirectory(FileScanner.ToNative(destRoot, d));
+        ctx.Progress?.Report(new BackupProgress(0, "Načítám stav cíle…"));
+        var index = LoadMirrorIndex(storage);
+        var remote = new Dictionary<string, StorageItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var i in storage.List("", recursive: true))
+            if (!i.Path.StartsWith(MirrorMetaDir + "/", StringComparison.Ordinal)) remote.TryAdd(i.Path, i);
 
-        long totalBytes = Math.Max(1, scan.TotalBytes), doneBytes = 0;
+        bool Same(ScannedFile f)
+        {
+            if (!remote.TryGetValue(f.RelativePath, out var r) || r.Size != f.Size) return false;
+            if (storage.SupportsModifiedTime && r.ModifiedUtc is DateTime m) return Math.Abs((m - f.ModifiedUtc).TotalSeconds) <= 2;
+            return index.TryGetValue(f.RelativePath, out var e) && e.Size == f.Size && e.ModifiedUtc == f.ModifiedUtc;
+        }
+
+        var meter = new Meter(ctx, scan.TotalBytes);
+        var lastSave = Stopwatch.StartNew();
         foreach (var file in scan.Files)
         {
             ct.ThrowIfCancellationRequested();
-            var dest = FileScanner.ToNative(destRoot, file.RelativePath);
-            var di = new FileInfo(dest);
-            bool existed = di.Exists;
-            bool same = existed && di.Length == file.Size && Math.Abs((di.LastWriteTimeUtc - file.ModifiedUtc).TotalSeconds) <= 2;
-            if (!same)
+            if (!Same(file))
             {
-                progress?.Report(new BackupProgress(doneBytes / (double)totalBytes, file.RelativePath));
+                meter.Report(file.RelativePath);
                 try
                 {
-                    CopyFile(file.FullPath, dest, file.ModifiedUtc, ct);
+                    using (var fs = new FileStream(file.FullPath, ReadShared))
+                        storage.Write(file.RelativePath, fs, ct);
+                    storage.SetModified(file.RelativePath, file.ModifiedUtc);
+                    index[file.RelativePath] = new MirrorEntry { Size = file.Size, ModifiedUtc = file.ModifiedUtc };
                     stats.StoredBytes += file.Size;
-                    if (existed) stats.Modified++; else stats.Added++;
+                    meter.Transferred(file.Size);
+                    if (remote.ContainsKey(file.RelativePath)) stats.Modified++; else stats.Added++;
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && ex is not OperationCanceledException)
+                catch (Exception ex) when (IsFileError(ex))
                 {
+                    if (!Directory.Exists(ctx.Source)) throw new DirectoryNotFoundException($"Zdrojová složka zmizela: {job.SourcePath}");
                     outcome.Warnings.Add($"{file.RelativePath}: nelze zkopírovat ({ex.Message}).");
                 }
+                if (lastSave.Elapsed > TimeSpan.FromMinutes(2)) { SaveMirrorIndex(storage, index); lastSave.Restart(); }
             }
-            doneBytes += file.Size;
+            else index[file.RelativePath] = new MirrorEntry { Size = file.Size, ModifiedUtc = file.ModifiedUtc };
+            meter.Done(file.Size);
         }
 
-        if (job.MirrorDeletes)
+        // Files deleted in the source
+        var sourcePaths = new HashSet<string>(scan.Files.Select(f => f.RelativePath), StringComparer.OrdinalIgnoreCase);
+        var gone = remote.Keys.Where(p => !sourcePaths.Contains(p) && !excludes.IsExcluded(p)).ToList();
+        if (job.MirrorDeleteMode != MirrorDeleteMode.Keep && gone.Count > 0)
         {
-            progress?.Report(new BackupProgress(1, "Mažu soubory odstraněné ze zdroje…"));
-            var keepFiles = new HashSet<string>(scan.Files.Select(f => f.RelativePath), StringComparer.OrdinalIgnoreCase);
-            var keepDirs = new HashSet<string>(scan.Directories, StringComparer.OrdinalIgnoreCase);
-            var destScan = FileScanner.Scan(destRoot, new ExcludeMatcher(null), ct);
-            foreach (var f in destScan.Files)
+            ctx.Progress?.Report(new BackupProgress(1, "Zpracovávám smazané soubory…"));
+            var archive = $"{MirrorMetaDir}/deleted/{ctx.NowUtc.ToLocalTime():yyyy-MM-dd}";
+            foreach (var p in gone)
             {
-                if (keepFiles.Contains(f.RelativePath) || excludes.IsExcluded(f.RelativePath)) continue;
-                try { File.Delete(f.FullPath); stats.Deleted++; }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { outcome.Warnings.Add($"{f.RelativePath}: nelze smazat ({ex.Message})."); }
-            }
-            foreach (var d in destScan.Directories.OrderByDescending(d => d.Length))
-            {
-                if (keepDirs.Contains(d) || excludes.IsExcluded(d)) continue;
-                try { Directory.Delete(FileScanner.ToNative(destRoot, d), recursive: false); } catch { }
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    if (job.MirrorDeleteMode == MirrorDeleteMode.Archive) storage.Move(p, archive + "/" + p);
+                    else storage.Delete(p);
+                    index.Remove(p);
+                    stats.Deleted++;
+                }
+                catch (Exception ex) when (IsFileError(ex)) { outcome.Warnings.Add($"{p}: nelze odstranit z cíle ({ex.Message})."); }
             }
         }
+        foreach (var p in index.Keys.Where(p => !sourcePaths.Contains(p) && !remote.ContainsKey(p)).ToList()) index.Remove(p);
+
+        // Clean the archive of deleted files
+        if (job.MirrorArchiveDays > 0)
+        {
+            var limit = DateTime.Today.AddDays(-job.MirrorArchiveDays);
+            foreach (var item in storage.List(MirrorMetaDir + "/deleted", recursive: true).ToList())
+            {
+                var parts = item.Path.Split('/');
+                if (parts.Length > 3 && DateTime.TryParseExact(parts[2], "yyyy-MM-dd", null, System.Globalization.DateTimeStyles.None, out var day) && day < limit)
+                    try { storage.Delete(item.Path); } catch { }
+            }
+        }
+
+        SaveMirrorIndex(storage, index);
 
         stats.FileCount = scan.Files.Count;
         stats.DirectoryCount = scan.Directories.Count;
@@ -224,23 +333,62 @@ public static class BackupEngine
         bool changed = stats.Added + stats.Modified + stats.Deleted > 0;
         outcome.Result = outcome.Warnings.Count > 0 ? RunResult.Warning : changed ? RunResult.Success : RunResult.NoChanges;
         outcome.Message = (changed
-            ? $"Zrcadlo: +{stats.Added} ~{stats.Modified} −{stats.Deleted}, zkopírováno {Format.Bytes(stats.StoredBytes)}"
+            ? $"Zrcadlo: +{stats.Added} ~{stats.Modified} −{stats.Deleted}, přeneseno {Format.Bytes(stats.StoredBytes)}"
             : "Zrcadlo je aktuální – beze změn.") + WarnSuffix(outcome);
+        try
+        {
+            outcome.StoredBytesTotal = storage.List("", recursive: true).Sum(i => i.Size);
+            outcome.Space = storage.GetSpace();
+        }
+        catch { }
         return outcome;
     }
 
-    private static void CopyFile(string source, string dest, DateTime modifiedUtc, CancellationToken ct)
+    private static Dictionary<string, MirrorEntry> LoadMirrorIndex(IBackupStorage s)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        var tmp = dest + ".tvtmp";
-        using (var src = new FileStream(source, ReadShared))
-        using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
-            src.CopyTo(dst, 1 << 20);
-        ct.ThrowIfCancellationRequested();
-        File.SetLastWriteTimeUtc(tmp, modifiedUtc);
-        if (File.Exists(dest)) File.SetAttributes(dest, FileAttributes.Normal);
-        File.Move(tmp, dest, overwrite: true);
+        try
+        {
+            if (!s.Exists(MirrorIndex)) return new(StringComparer.OrdinalIgnoreCase);
+            using var gz = new GZipStream(new MemoryStream(s.ReadAllBytes(MirrorIndex)), CompressionMode.Decompress);
+            var d = JsonSerializer.Deserialize<Dictionary<string, MirrorEntry>>(gz, Json.Compact);
+            return d == null ? new(StringComparer.OrdinalIgnoreCase) : new(d, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException) { return new(StringComparer.OrdinalIgnoreCase); }
     }
+
+    private static void SaveMirrorIndex(IBackupStorage s, Dictionary<string, MirrorEntry> index)
+    {
+        using var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+            JsonSerializer.Serialize(gz, index, Json.Compact);
+        s.WriteAllBytes(MirrorIndex, ms.ToArray());
+    }
+
+    /// <summary>Lists what is in a mirror right now, as browse items (for restore from non-filesystem targets).</summary>
+    public static List<BrowseItem> BrowseMirror(IBackupStorage storage, string? folder)
+    {
+        folder = StorageExtensions.Norm(folder);
+        var prefix = folder.Length == 0 ? "" : folder + "/";
+        var dirs = new SortedDictionary<string, BrowseItem>(StringComparer.OrdinalIgnoreCase);
+        var files = new List<BrowseItem>();
+        foreach (var i in storage.List(folder, recursive: true))
+        {
+            if (i.Path.StartsWith(MirrorMetaDir + "/", StringComparison.Ordinal) || !i.Path.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var rest = i.Path[prefix.Length..];
+            var slash = rest.IndexOf('/');
+            if (slash >= 0)
+            {
+                var name = rest[..slash];
+                if (!dirs.TryGetValue(name, out var d)) dirs[name] = d = new BrowseItem { Name = name, Path = prefix + name, IsDirectory = true };
+                d.Size += i.Size;
+            }
+            else files.Add(new BrowseItem { Name = rest, Path = i.Path, Size = i.Size, ModifiedUtc = i.ModifiedUtc });
+        }
+        return dirs.Values.Concat(files.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+    }
+
+    internal static bool IsFileError(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException && ex is not OperationCanceledException && ex is not StorageLockedException;
 
     private static string WarnSuffix(BackupOutcome o) => o.Warnings.Count > 0 ? $" ({o.Warnings.Count} upozornění)" : "";
 }
@@ -254,4 +402,7 @@ public static class Format
         while (v >= 1024 && i < u.Length - 1) { v /= 1024; i++; }
         return i == 0 ? $"{b} B" : $"{v:0.#} {u[i]}";
     }
+
+    public static string Duration(TimeSpan t) =>
+        t.TotalHours >= 1 ? $"{(int)t.TotalHours} h {t.Minutes} min" : t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} min {t.Seconds} s" : $"{t.Seconds} s";
 }

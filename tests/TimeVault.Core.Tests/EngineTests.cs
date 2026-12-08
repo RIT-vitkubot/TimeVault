@@ -1,6 +1,8 @@
 using TimeVault.Core.Config;
 using TimeVault.Core.Engine;
 using TimeVault.Core.Scheduling;
+using TimeVault.Core.Security;
+using TimeVault.Core.Storage;
 
 namespace TimeVault.Core.Tests;
 
@@ -46,8 +48,8 @@ public class ChunkerTests
     {
         var data = Files.Random(20 * 1024 * 1024, 2);
         var modified = data.Take(10_000_000).Concat(new byte[] { 1, 2, 3, 4, 5 }).Concat(data.Skip(10_000_000)).ToArray();
-        var a = Chunks(data).Select(c => SnapshotRepository.Hash(c)).ToHashSet();
-        var b = Chunks(modified).Select(c => SnapshotRepository.Hash(c)).ToList();
+        var a = Chunks(data).Select(c => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(c))).ToHashSet();
+        var b = Chunks(modified).Select(c => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(c))).ToList();
         var shared = b.Count(a.Contains);
         Assert.True(shared >= b.Count - 2, $"shared {shared} of {b.Count}");
     }
@@ -60,7 +62,7 @@ public class TimelineTests
 {
     private static BackupJob Job(string src, int keep = 30) => new()
     {
-        Name = "Dokumenty", SourcePath = src, Mode = BackupMode.Timeline, KeepSnapshots = keep,
+        Name = "Dokumenty", SourcePath = src, Mode = BackupMode.Timeline, Retention = { KeepLast = keep },
         Excludes = new() { "*.tmp", "node_modules" },
     };
 
@@ -76,34 +78,34 @@ public class TimelineTests
         Directory.CreateDirectory(Path.Combine(src, "prazdna"));
         var job = Job(src);
 
-        var o1 = BackupEngine.Run(job, target, nowUtc: new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
+        var o1 = Run.Backup(job, target, new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc));
         Assert.Equal(RunResult.Success, o1.Result);
         Assert.Equal(2, o1.Stats.FileCount);
+        Assert.Equal(1, o1.SnapshotCount);
+        Assert.True(o1.StoredBytesTotal > 0);
 
         Files.Write(src, "a.txt", "verze 2 – delší obsah");
         File.Delete(Path.Combine(src, "sub/b.txt"));
         Files.Write(src, "c.txt", "nový");
-        var o2 = BackupEngine.Run(job, target, nowUtc: new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc));
+        var o2 = Run.Backup(job, target, new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc));
         Assert.Equal(1, o2.Stats.Added);
         Assert.Equal(1, o2.Stats.Modified);
         Assert.Equal(1, o2.Stats.Deleted);
 
-        var repo = new SnapshotRepository(Path.Combine(target, job.EffectiveSubfolder));
+        var repo = Run.Repo(job, target);
         var ids = repo.ListSnapshotIds();
         Assert.Equal(new[] { "20261201-100000", "20261202-100000" }, ids);
 
-        // Browse the old snapshot
         var root = Timeline.Browse(repo.LoadSnapshot(ids[0]), "");
         Assert.Contains(root, i => i.IsDirectory && i.Name == "prazdna");
         Assert.Contains(root, i => i.IsDirectory && i.Name == "sub");
         Assert.Contains(root, i => !i.IsDirectory && i.Name == "a.txt");
         Assert.DoesNotContain(root, i => i.Name == "node_modules");
 
-        // Diff
-        var diff = Timeline.Diff(repo.LoadSnapshot(ids[0]), repo.LoadSnapshot(ids[1]));
-        Assert.Equal(3, diff.Count);
+        Assert.Equal(3, Timeline.Diff(repo.LoadSnapshot(ids[0]), repo.LoadSnapshot(ids[1])).Count);
+        Assert.Single(Timeline.Search(repo.LoadSnapshot(ids[0]), "B.TXT"));
+        Assert.Single(Timeline.Search(repo.LoadSnapshot(ids[0]), "sub/*.txt"));
 
-        // Restore snapshot 1 into a new folder
         var restoreTo = t.Sub("restore");
         var r = Timeline.Restore(repo, repo.LoadSnapshot(ids[0]), new RestoreRequest(), restoreTo);
         Assert.Empty(r.Errors);
@@ -112,36 +114,37 @@ public class TimelineTests
         Assert.False(File.Exists(Path.Combine(restoreTo, "c.txt")));
         Assert.True(Directory.Exists(Path.Combine(restoreTo, "prazdna")));
 
-        // Restore over the original: KeepBoth creates a copy, Overwrite replaces
         Timeline.Restore(repo, repo.LoadSnapshot(ids[0]), new RestoreRequest { Paths = { "a.txt" }, Conflict = RestoreConflict.KeepBoth }, src);
         Assert.Equal("verze 2 – delší obsah", File.ReadAllText(Path.Combine(src, "a.txt")));
         Assert.Single(Directory.GetFiles(src, "a (TimeVault *).txt"));
         Timeline.Restore(repo, repo.LoadSnapshot(ids[0]), new RestoreRequest { Paths = { "a.txt" }, Conflict = RestoreConflict.Overwrite }, src);
         Assert.Equal("verze 1", File.ReadAllText(Path.Combine(src, "a.txt")));
 
-        // History of a.txt
         var hist = Timeline.History(repo, "a.txt");
         Assert.Equal(2, hist.Count);
         Assert.All(hist, h => Assert.True(h.Changed));
     }
 
     [Fact]
-    public void NoChanges_SkipsSnapshot_AndDedupStoresNothingNew()
+    public void NoChanges_SkipsSnapshot_UnlessTagged_AndDedupStoresNothingNew()
     {
         using var t = new TempDir();
         var src = t.Sub("src"); var target = t.Sub("target");
         Files.WriteBytes(src, "big.bin", Files.Random(3_000_000, 5));
         var job = Job(src);
-        BackupEngine.Run(job, target, nowUtc: new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
-        var o = BackupEngine.Run(job, target, nowUtc: new DateTime(2026, 12, 1, 1, 0, 0, DateTimeKind.Utc));
-        Assert.Equal(RunResult.NoChanges, o.Result);
+        Run.Backup(job, target, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+        Assert.Equal(RunResult.NoChanges, Run.Backup(job, target, new DateTime(2026, 12, 1, 1, 0, 0, DateTimeKind.Utc)).Result);
 
-        // Copy of the same file under another name → no new data
+        // a manual backup with a label is always kept
+        var tagged = Run.Backup(job, target, new DateTime(2026, 12, 1, 1, 30, 0, DateTimeKind.Utc), tag: "před přeinstalací");
+        Assert.Equal(RunResult.Success, tagged.Result);
+        Assert.Equal("před přeinstalací", Run.Repo(job, target).ListSnapshots()[^1].Tag);
+
         File.Copy(Path.Combine(src, "big.bin"), Path.Combine(src, "copy.bin"));
-        var o3 = BackupEngine.Run(job, target, nowUtc: new DateTime(2026, 12, 1, 2, 0, 0, DateTimeKind.Utc));
+        var o3 = Run.Backup(job, target, new DateTime(2026, 12, 1, 2, 0, 0, DateTimeKind.Utc));
         Assert.Equal(RunResult.Success, o3.Result);
         Assert.Equal(0, o3.Stats.NewChunks);
-        Assert.Equal(2, new SnapshotRepository(Path.Combine(target, job.EffectiveSubfolder)).ListSnapshotIds().Count);
+        Assert.Equal(3, Run.Repo(job, target).ListSnapshotIds().Count);
     }
 
     [Fact]
@@ -152,17 +155,15 @@ public class TimelineTests
         var job = Job(src, keep: 3);
         for (int i = 0; i < 6; i++)
         {
-            Files.WriteBytes(src, "data.bin", Files.Random(400_000, 100 + i)); // fully new content each time
-            BackupEngine.Run(job, target, nowUtc: new DateTime(2026, 12, 1, i, 0, 0, DateTimeKind.Utc));
+            Files.WriteBytes(src, "data.bin", Files.Random(400_000, 100 + i));
+            Run.Backup(job, target, new DateTime(2026, 12, 1, i, 0, 0, DateTimeKind.Utc));
         }
-        var repo = new SnapshotRepository(Path.Combine(target, job.EffectiveSubfolder));
+        var repo = Run.Repo(job, target);
         var ids = repo.ListSnapshotIds();
         Assert.Equal(3, ids.Count);
         Assert.Equal("20261201-050000", ids[^1]);
-        var referenced = ids.SelectMany(id => repo.LoadSnapshot(id).Files.SelectMany(f => f.Chunks)).ToHashSet();
-        Assert.Equal(referenced, repo.ListObjects());
+        Assert.Equal(repo.ReferencedChunks(), repo.ListObjects().Keys.ToHashSet());
 
-        // the oldest kept snapshot still restores correctly
         var dest = t.Sub("r");
         var res = Timeline.Restore(repo, repo.LoadSnapshot(ids[0]), new RestoreRequest(), dest);
         Assert.Empty(res.Errors);
@@ -170,61 +171,236 @@ public class TimelineTests
     }
 
     [Fact]
-    public void KeepDays_DropsOldButNeverTheNewest()
+    public void MaxAge_DropsOldButNeverTheNewest()
     {
         using var t = new TempDir();
         var src = t.Sub("src"); var target = t.Sub("target");
         var job = Job(src, keep: 100);
-        job.KeepDays = 7;
+        job.Retention.MaxAgeDays = 7;
         Files.Write(src, "a.txt", "1");
-        BackupEngine.Run(job, target, nowUtc: new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        Run.Backup(job, target, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         Files.Write(src, "a.txt", "2");
-        BackupEngine.Run(job, target, nowUtc: new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc));
-        var repo = new SnapshotRepository(Path.Combine(target, job.EffectiveSubfolder));
-        Assert.Equal(new[] { "20260301-000000" }, repo.ListSnapshotIds());
+        Run.Backup(job, target, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc));
+        Assert.Equal(new[] { "20260301-000000" }, Run.Repo(job, target).ListSnapshotIds());
     }
 
     [Fact]
-    public void CorruptChunk_IsDetectedOnRestore()
+    public void CorruptChunk_IsDetectedOnRestore_AndByVerify()
     {
         using var t = new TempDir();
         var src = t.Sub("src"); var target = t.Sub("target");
         Files.Write(src, "a.txt", new string('x', 5000));
         var job = Job(src);
-        BackupEngine.Run(job, target);
-        var repo = new SnapshotRepository(Path.Combine(target, job.EffectiveSubfolder));
-        var objFile = Directory.GetFiles(Path.Combine(repo.Root, "objects"), "*", SearchOption.AllDirectories).Single();
+        Run.Backup(job, target);
+        var repo = Run.Repo(job, target);
+        Assert.True(repo.Verify(100, null, default).Ok);
+        var objFile = Directory.GetFiles(Path.Combine(target, job.EffectiveSubfolder, "objects"), "*", SearchOption.AllDirectories).Single();
         File.WriteAllBytes(objFile, new byte[] { (byte)'R', 1, 2, 3 });
-        var res = Timeline.Restore(repo, repo.LoadLatest()!, new RestoreRequest(), t.Sub("r"));
-        Assert.Single(res.Errors);
+        Assert.Single(Timeline.Restore(repo, repo.LoadLatest()!, new RestoreRequest(), t.Sub("r")).Errors);
+        var v = repo.Verify(100, null, default);
+        Assert.False(v.Ok);
+        Assert.Single(v.Corrupt);
+        File.Delete(objFile);
+        Assert.Single(repo.Verify(0, null, default).Missing);
+    }
+
+    [Fact]
+    public void V1Repository_IsStillReadable()
+    {
+        // A repository written by v0.1 (marker version 1, plain SHA-256 ids) must open and restore.
+        using var t = new TempDir();
+        var src = t.Sub("src"); var target = t.Sub("target");
+        Files.Write(src, "a.txt", "stará data");
+        var job = Job(src);
+        Run.Backup(job, target);
+        var marker = Path.Combine(target, job.EffectiveSubfolder, "timevault.json");
+        File.WriteAllText(marker, File.ReadAllText(marker).Replace("\"version\": 2", "\"version\": 1"));
+        var repo = Run.Repo(job, target);
+        var dest = t.Sub("r");
+        Assert.Empty(Timeline.Restore(repo, repo.LoadLatest()!, new RestoreRequest(), dest).Errors);
+        Assert.Equal("stará data", File.ReadAllText(Path.Combine(dest, "a.txt")));
+    }
+}
+
+public class EncryptionTests
+{
+    [Fact]
+    public void EncryptedRepo_RoundTrip_HidesContent_AndNeedsPassword()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src"); var target = t.Sub("target");
+        var secret = "TAJNÝ OBSAH " + new string('z', 3000);
+        Files.Write(src, "tajne.txt", secret);
+        var job = new BackupJob { Name = "Sifra", SourcePath = src, Mode = BackupMode.Timeline, Encryption = { Enabled = true } };
+
+        Assert.Equal(RunResult.Success, Run.Backup(job, target, password: "heslo123").Result);
+
+        // nothing on the target contains the plain text or its file name
+        foreach (var f in Directory.GetFiles(Path.Combine(target, "Sifra"), "*", SearchOption.AllDirectories))
+        {
+            var bytes = File.ReadAllBytes(f);
+            Assert.DoesNotContain("TAJN", System.Text.Encoding.UTF8.GetString(bytes));
+            Assert.DoesNotContain("tajne.txt", System.Text.Encoding.UTF8.GetString(bytes));
+        }
+
+        Assert.Throws<WrongPasswordException>(() => Run.Repo(job, target, "spatne"));
+        Assert.Throws<WrongPasswordException>(() => Run.Repo(job, target, null));
+
+        var repo = Run.Repo(job, target, "heslo123");
+        var dest = t.Sub("r");
+        Assert.Empty(Timeline.Restore(repo, repo.LoadLatest()!, new RestoreRequest(), dest).Errors);
+        Assert.Equal(secret, File.ReadAllText(Path.Combine(dest, "tajne.txt")));
+        Assert.True(repo.Verify(100, null, default).Ok);
+
+        // change password: old one stops working, data stays readable
+        repo.ChangePassword("heslo123", "nove-heslo");
+        Assert.Throws<WrongPasswordException>(() => Run.Repo(job, target, "heslo123"));
+        Assert.Single(Run.Repo(job, target, "nove-heslo").ListSnapshotIds());
+
+        // a second backup with the new password dedups against the old data
+        var o = Run.Backup(job, target, password: "nove-heslo", tag: "x");
+        Assert.Equal(0, o.Stats.NewChunks);
+    }
+
+    [Fact]
+    public void CannotTurnOnEncryption_ForExistingPlainRepo()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src"); var target = t.Sub("target");
+        Files.Write(src, "a.txt", "x");
+        var job = new BackupJob { Name = "J", SourcePath = src, Mode = BackupMode.Timeline };
+        Run.Backup(job, target);
+        job.Encryption.Enabled = true;
+        Assert.Throws<InvalidOperationException>(() => Run.Backup(job, target, password: "p"));
+    }
+}
+
+public class StorageTests
+{
+    [Fact]
+    public void Timeline_WorksOnObjectStore_WithoutDirectoriesOrMtimes()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src");
+        Files.Write(src, "a.txt", "jedna");
+        Files.WriteBytes(src, "b/big.bin", Files.Random(1_500_000, 9));
+        var store = new MemoryStorage();
+        var job = new BackupJob { Name = "S3", SourcePath = src, Mode = BackupMode.Timeline };
+        Assert.Equal(RunResult.Success, Run.Backup(job, "", storage: store).Result);
+        Files.Write(src, "a.txt", "dva");
+        Assert.Equal(RunResult.Success, Run.Backup(job, "", DateTime.UtcNow.AddMinutes(1), storage: store).Result);
+        Assert.DoesNotContain(store.Files.Keys, k => k.EndsWith("lock")); // lock released
+
+        var repo = SnapshotRepository.Open(store.Sub("S3"), null);
+        Assert.Equal(2, repo.ListSnapshotIds().Count);
+        var dest = t.Sub("r");
+        Timeline.Restore(repo, repo.LoadSnapshot(repo.ListSnapshotIds()[0]), new RestoreRequest(), dest);
+        Assert.Equal("jedna", File.ReadAllText(Path.Combine(dest, "a.txt")));
+        Assert.Equal(Files.Random(1_500_000, 9), File.ReadAllBytes(Path.Combine(dest, "b/big.bin")));
+    }
+
+    [Fact]
+    public void Mirror_OnObjectStore_UsesIndexForChangeDetection()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src");
+        Files.Write(src, "a.txt", "A");
+        Files.Write(src, "d/b.txt", "B");
+        var store = new MemoryStorage();
+        var job = new BackupJob { Name = "M", SourcePath = src, Mode = BackupMode.Mirror, MirrorDeleteMode = MirrorDeleteMode.Delete };
+        Assert.Equal(2, Run.Backup(job, "", storage: store).Stats.Added);
+        Assert.Equal(RunResult.NoChanges, Run.Backup(job, "", storage: store).Result);
+        Files.Write(src, "a.txt", "B", DateTime.UtcNow.AddMinutes(5)); // same size, new mtime
+        Assert.Equal(1, Run.Backup(job, "", storage: store).Stats.Modified);
+        Assert.Equal("B", System.Text.Encoding.UTF8.GetString(store.Files["M/a.txt"]));
+        File.Delete(Path.Combine(src, "d/b.txt"));
+        Assert.Equal(1, Run.Backup(job, "", storage: store).Stats.Deleted);
+        Assert.False(store.Files.ContainsKey("M/d/b.txt"));
+
+        // restore from the mirror
+        var dest = t.Sub("r");
+        var r = Timeline.RestoreMirror(store.Sub("M"), new RestoreRequest(), dest);
+        Assert.Equal(1, r.FilesRestored);
+        Assert.Equal("B", File.ReadAllText(Path.Combine(dest, "a.txt")));
+    }
+
+    [Fact]
+    public void HeartbeatLock_BlocksSecondWriter_AndTakesOverStaleLock()
+    {
+        var store = new MemoryStorage();
+        using (store.Lock("lock"))
+            Assert.Throws<StorageLockedException>(() => store.Lock("lock"));
+        Assert.False(store.Exists("lock"));
+
+        store.WriteAllBytes("lock", System.Text.Encoding.UTF8.GetBytes($"crashed\n{DateTime.UtcNow.AddHours(-1):o}"));
+        using (store.Lock("lock")) { } // stale → taken over
+    }
+
+    [Fact]
+    public void Throttle_LimitsUploadSpeed()
+    {
+        var store = new ThrottledStorage(new MemoryStorage(), 512); // 512 KB/s
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        store.WriteAllBytes("x", new byte[1024 * 1024]); // 1 MB → ~2 s
+        Assert.InRange(sw.Elapsed.TotalSeconds, 1.5, 6);
     }
 }
 
 public class MirrorTests
 {
     [Fact]
-    public void Mirror_CopiesChanges_AndOptionallyDeletes()
+    public void Mirror_CopiesChanges_ArchivesDeletes()
     {
         using var t = new TempDir();
         var src = t.Sub("src"); var target = t.Sub("target");
         Files.Write(src, "a.txt", "A");
         Files.Write(src, "d/b.txt", "B");
-        var job = new BackupJob { Name = "Fotky", SourcePath = src, Mode = BackupMode.Mirror };
-        var o1 = BackupEngine.Run(job, target);
-        Assert.Equal(2, o1.Stats.Added);
+        var job = new BackupJob { Name = "Fotky", SourcePath = src, Mode = BackupMode.Mirror, MirrorDeleteMode = MirrorDeleteMode.Keep };
+        Assert.Equal(2, Run.Backup(job, target).Stats.Added);
         var dest = Path.Combine(target, "Fotky");
         Assert.Equal("B", File.ReadAllText(Path.Combine(dest, "d/b.txt")));
-
-        Assert.Equal(RunResult.NoChanges, BackupEngine.Run(job, target).Result);
+        Assert.Equal(File.GetLastWriteTimeUtc(Path.Combine(src, "a.txt")), File.GetLastWriteTimeUtc(Path.Combine(dest, "a.txt")));
+        Assert.Equal(RunResult.NoChanges, Run.Backup(job, target).Result);
 
         File.Delete(Path.Combine(src, "a.txt"));
-        BackupEngine.Run(job, target);
-        Assert.True(File.Exists(Path.Combine(dest, "a.txt"))); // deletes off by default
+        Run.Backup(job, target);
+        Assert.True(File.Exists(Path.Combine(dest, "a.txt"))); // Keep
 
-        job.MirrorDeletes = true;
-        var o = BackupEngine.Run(job, target);
-        Assert.Equal(1, o.Stats.Deleted);
+        job.MirrorDeleteMode = MirrorDeleteMode.Archive;
+        Assert.Equal(1, Run.Backup(job, target).Stats.Deleted);
         Assert.False(File.Exists(Path.Combine(dest, "a.txt")));
+        Assert.Single(Directory.GetFiles(Path.Combine(dest, ".timevault", "deleted"), "a.txt", SearchOption.AllDirectories));
+        Assert.Equal(RunResult.NoChanges, Run.Backup(job, target).Result); // archive is not mirrored back
+    }
+}
+
+public class RetentionTests
+{
+    private static List<string> Ids(params string[] times) => times.ToList();
+
+    [Fact]
+    public void KeepDailyWeekly_KeepsNewestPerBucket()
+    {
+        // 14 days, 3 snapshots per day
+        var ids = new List<string>();
+        for (int d = 1; d <= 14; d++) foreach (var h in new[] { 8, 12, 18 }) ids.Add(new DateTime(2026, 12, d, h, 0, 0, DateTimeKind.Utc).ToString("yyyyMMdd-HHmmss"));
+        var p = new RetentionPolicy { KeepLast = 2, KeepDaily = 5 };
+        var del = Retention.ToDelete(ids, p, new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc));
+        var kept = ids.Except(del).ToList();
+        // last 2 (both on day 14) + newest of days 14,13,12,11,10
+        Assert.Equal(6, kept.Count);
+        Assert.Contains("20261214-180000", kept);
+        Assert.Contains("20261214-120000", kept);
+        Assert.Contains("20261210-180000", kept);
+        Assert.DoesNotContain("20261209-180000", kept);
+    }
+
+    [Fact]
+    public void NeverDeletesTheOnlyOrNewest()
+    {
+        Assert.Empty(Retention.ToDelete(Ids("20200101-000000"), new RetentionPolicy { KeepLast = 1, MaxAgeDays = 1 }, DateTime.UtcNow));
+        var del = Retention.ToDelete(Ids("20200101-000000", "20200102-000000"), new RetentionPolicy { KeepLast = 1, MaxAgeDays = 1 }, DateTime.UtcNow);
+        Assert.Equal(new[] { "20200101-000000" }, del);
     }
 }
 
@@ -264,7 +440,7 @@ public class ScheduleTests
     public void Weekly_OnlyOnSelectedDays()
     {
         var job = new BackupJob { Schedule = { Kind = ScheduleKind.Weekly, TimeOfDay = "18:30", Days = new() { DayOfWeek.Saturday } } };
-        var now = new DateTime(2026, 12, 8, 9, 0, 0, DateTimeKind.Local); // Tuesday
+        var now = new DateTime(2026, 12, 8, 9, 0, 0, DateTimeKind.Local);
         var st = new JobState { LastSuccessUtc = new DateTime(2026, 12, 5, 18, 31, 0, DateTimeKind.Local).ToUniversalTime() };
         Assert.Equal(new DateTime(2026, 12, 12, 18, 30, 0), ScheduleCalculator.NextDue(job, st, now, G));
     }
@@ -314,7 +490,40 @@ public class ScheduleTests
         job.Conditions.MinIdleMinutes = 10;
         probe.UserIdle = TimeSpan.FromMinutes(2);
         Assert.NotNull(ConditionEvaluator.WhyNot(job, probe, now));
-        probe.UserIdle = null; // nobody logged in → treated as idle
+        probe.UserIdle = null;
         Assert.Null(ConditionEvaluator.WhyNot(job, probe, now));
+        probe.Metered = true;
+        Assert.Null(ConditionEvaluator.WhyNot(job, probe, now, usesNetworkTarget: false));
+        Assert.Contains("mobilní data", ConditionEvaluator.WhyNot(job, probe, now, usesNetworkTarget: true));
+    }
+}
+
+public class ConfigMigrationTests
+{
+    [Fact]
+    public void V1Config_IsMigrated()
+    {
+        using var t = new TempDir();
+        var path = Path.Combine(t.Path, "config.json");
+        File.WriteAllText(path, """
+        {
+          "version": 1,
+          "general": { "notifyOnSuccess": false, "retryAfterFailureMinutes": 30 },
+          "targets": [ { "id": "t1", "name": "srac", "path": "\\\\srac\\zalohy", "userName": "vitek", "protectedPassword": "abc" } ],
+          "jobs": [ { "id": "j1", "name": "Docs", "sourcePath": "C:\\Docs", "targetId": "t1", "mode": "Timeline",
+                      "keepSnapshots": 12, "keepDays": 90, "mirrorDeletes": true,
+                      "schedule": { "kind": "Daily", "timeOfDay": "20:00" } } ]
+        }
+        """);
+        var cfg = new ConfigStore(path).Snapshot();
+        var j = cfg.Jobs[0];
+        Assert.Equal(new[] { "t1" }, j.TargetIds);
+        Assert.Null(j.TargetId);
+        Assert.Equal(12, j.Retention.KeepLast);
+        Assert.Equal(90, j.Retention.MaxAgeDays);
+        Assert.Equal(MirrorDeleteMode.Delete, j.MirrorDeleteMode);
+        Assert.Equal(TargetKind.Folder, cfg.Targets[0].Kind);
+        Assert.Equal("abc", cfg.Targets[0].ProtectedPassword);
+        Assert.Equal(2, cfg.Version);
     }
 }
