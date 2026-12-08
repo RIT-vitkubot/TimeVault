@@ -1,0 +1,50 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{0148F63A-2023-42AC-A0CC-703389BE0947}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TimeVault.Core", "src\TimeVault.Core\TimeVault.Core.csproj", "{FE9F8AEF-579A-4B04-8E53-B674EEE8F61F}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{17F86CBA-DC66-4142-9BB4-D50CDC0900F0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TimeVault.Core.Tests", "tests\TimeVault.Core.Tests\TimeVault.Core.Tests.csproj", "{0521B25C-4099-4855-A151-0E1117FE73AA}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TimeVault.Service", "src\TimeVault.Service\TimeVault.Service.csproj", "{68563ADD-E87E-45D7-9BE3-F52A4981762E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TimeVault.Tray", "src\TimeVault.Tray\TimeVault.Tray.csproj", "{647401E5-8A75-46B9-94E4-DE95273594DF}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{FE9F8AEF-579A-4B04-8E53-B674EEE8F61F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FE9F8AEF-579A-4B04-8E53-B674EEE8F61F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FE9F8AEF-579A-4B04-8E53-B674EEE8F61F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FE9F8AEF-579A-4B04-8E53-B674EEE8F61F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{0521B25C-4099-4855-A151-0E1117FE73AA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0521B25C-4099-4855-A151-0E1117FE73AA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0521B25C-4099-4855-A151-0E1117FE73AA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0521B25C-4099-4855-A151-0E1117FE73AA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{68563ADD-E87E-45D7-9BE3-F52A4981762E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{68563ADD-E87E-45D7-9BE3-F52A4981762E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{68563ADD-E87E-45D7-9BE3-F52A4981762E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{68563ADD-E87E-45D7-9BE3-F52A4981762E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{647401E5-8A75-46B9-94E4-DE95273594DF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{647401E5-8A75-46B9-94E4-DE95273594DF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{647401E5-8A75-46B9-94E4-DE95273594DF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{647401E5-8A75-46B9-94E4-DE95273594DF}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{FE9F8AEF-579A-4B04-8E53-B674EEE8F61F} = {0148F63A-2023-42AC-A0CC-703389BE0947}
+		{0521B25C-4099-4855-A151-0E1117FE73AA} = {17F86CBA-DC66-4142-9BB4-D50CDC0900F0}
+		{68563ADD-E87E-45D7-9BE3-F52A4981762E} = {0148F63A-2023-42AC-A0CC-703389BE0947}
+		{647401E5-8A75-46B9-94E4-DE95273594DF} = {0148F63A-2023-42AC-A0CC-703389BE0947}
+	EndGlobalSection
+EndGlobal

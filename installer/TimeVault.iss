@@ -1,0 +1,75 @@
+; TimeVault installer (Inno Setup 6)
+; Build: iscc /DAppVersion=0.1.0 /DPublishDir=..\publish installer\TimeVault.iss
+
+#ifndef AppVersion
+  #define AppVersion "0.1.0"
+#endif
+#ifndef PublishDir
+  #define PublishDir "..\publish"
+#endif
+
+[Setup]
+AppId={{6F3E7B0A-6C1D-4E5B-9A57-54696D655661}
+AppName=TimeVault
+AppVersion={#AppVersion}
+AppPublisher=Vítek Parma
+DefaultDirName={autopf}\TimeVault
+DefaultGroupName=TimeVault
+DisableProgramGroupPage=yes
+OutputDir=..\dist
+OutputBaseFilename=TimeVault-Setup-{#AppVersion}
+SetupIconFile=..\assets\timevault.ico
+UninstallDisplayIcon={app}\TimeVault.exe
+Compression=lzma2/ultra64
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=admin
+WizardStyle=modern
+CloseApplications=yes
+
+[Languages]
+Name: "czech"; MessagesFile: "compiler:Languages\Czech.isl"
+
+[Tasks]
+Name: "autostart"; Description: "Spouštět ikonu TimeVault po přihlášení"; Flags: checkedonce
+
+[Files]
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Dirs]
+Name: "{commonappdata}\TimeVault"
+
+[Icons]
+Name: "{group}\TimeVault"; Filename: "{app}\TimeVault.exe"; Parameters: "--show"
+Name: "{autodesktop}\TimeVault"; Filename: "{app}\TimeVault.exe"; Parameters: "--show"
+
+[Registry]
+Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TimeVault"; \
+  ValueData: """{app}\TimeVault.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+
+[Run]
+Filename: "{sys}\sc.exe"; Parameters: "create TimeVault binPath= ""\""{app}\TimeVault.Service.exe\"""" start= delayed-auto DisplayName= ""TimeVault zálohování"""; Flags: runhidden waituntilterminated; StatusMsg: "Registruji službu…"
+Filename: "{sys}\sc.exe"; Parameters: "config TimeVault binPath= ""\""{app}\TimeVault.Service.exe\"""" start= delayed-auto"; Flags: runhidden waituntilterminated
+Filename: "{sys}\sc.exe"; Parameters: "description TimeVault ""Zálohuje vybrané složky na síťový disk podle plánu (TimeVault)."""; Flags: runhidden waituntilterminated
+Filename: "{sys}\sc.exe"; Parameters: "failure TimeVault reset= 86400 actions= restart/60000/restart/60000/restart/300000"; Flags: runhidden waituntilterminated
+Filename: "{sys}\sc.exe"; Parameters: "start TimeVault"; Flags: runhidden waituntilterminated; StatusMsg: "Spouštím službu…"
+Filename: "{app}\TimeVault.exe"; Parameters: "--show"; Description: "Otevřít TimeVault"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[UninstallRun]
+Filename: "{cmd}"; Parameters: "/c taskkill /im TimeVault.exe /f"; Flags: runhidden; RunOnceId: "KillTray"
+Filename: "{sys}\sc.exe"; Parameters: "stop TimeVault"; Flags: runhidden waituntilterminated; RunOnceId: "StopSvc"
+Filename: "{cmd}"; Parameters: "/c ping -n 4 127.0.0.1 >nul"; Flags: runhidden; RunOnceId: "Wait"
+Filename: "{sys}\sc.exe"; Parameters: "delete TimeVault"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteSvc"
+
+[Code]
+// Stop the running service + tray before files are replaced (upgrade).
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{cmd}'), '/c taskkill /im TimeVault.exe /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop TimeVault', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(3000);
+  Result := '';
+end;

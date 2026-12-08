@@ -1,0 +1,134 @@
+<Window x:Class="TimeVault.Tray.JobEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Úloha zálohy" Width="640" Height="780" MinHeight="500"
+        Icon="pack://application:,,,/Assets/timevault.ico"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize" ShowInTaskbar="False">
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="12,8">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="Uložit" IsDefault="True" Click="Ok_Click" />
+                <Button Content="Zrušit" IsCancel="True" Margin="0" />
+            </StackPanel>
+        </Border>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="16,8,16,16">
+
+                <!-- ============ Co ============ -->
+                <TextBlock Text="Co zálohovat" Style="{StaticResource Header}" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="130" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition /><RowDefinition /><RowDefinition />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="Název:" VerticalAlignment="Center" />
+                    <TextBox x:Name="NameBox" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3" />
+                    <TextBlock Grid.Row="1" Text="Složka:" VerticalAlignment="Center" />
+                    <TextBox x:Name="SourceBox" Grid.Row="1" Grid.Column="1" Margin="0,3" />
+                    <Button Grid.Row="1" Grid.Column="2" Content="Vybrat…" Margin="6,3,0,3" MinWidth="0" Click="PickSource_Click" />
+                    <CheckBox x:Name="EnabledBox" Grid.Row="2" Grid.Column="1" Content="Úloha je zapnutá" Margin="0,4" />
+                </Grid>
+
+                <!-- ============ Kam ============ -->
+                <TextBlock Text="Kam" Style="{StaticResource Header}" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="130" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                    <TextBlock Text="Cíl:" VerticalAlignment="Center" />
+                    <ComboBox x:Name="TargetCombo" Grid.Column="1" Margin="0,3" />
+                    <TextBlock Grid.Row="1" Text="Podsložka na cíli:" VerticalAlignment="Center" />
+                    <TextBox x:Name="SubfolderBox" Grid.Row="1" Grid.Column="1" Margin="0,3" ToolTip="Prázdné = podle názvu úlohy" />
+                </Grid>
+
+                <!-- ============ Jak ============ -->
+                <TextBlock Text="Jak" Style="{StaticResource Header}" />
+                <RadioButton x:Name="ModeMirror" GroupName="mode" Content="Zrcadlo – obyčejná kopie složky (na cíli jsou normální soubory, jen poslední stav)" Margin="0,2" Checked="Mode_Changed" />
+                <RadioButton x:Name="ModeTimeline" GroupName="mode" Content="Časová linka – každá záloha je bod v čase, ukládají se jen změny" Margin="0,2" Checked="Mode_Changed" />
+
+                <StackPanel x:Name="TimelinePanel" Margin="22,4,0,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,2">
+                        <TextBlock Text="Pamatovat si posledních" VerticalAlignment="Center" />
+                        <TextBox x:Name="KeepBox" Width="55" Margin="6,0" />
+                        <TextBlock Text="záloh" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,2">
+                        <TextBlock Text="a mazat zálohy starší než" VerticalAlignment="Center" />
+                        <TextBox x:Name="KeepDaysBox" Width="55" Margin="6,0" />
+                        <TextBlock Text="dní (0 = nemazat podle stáří)" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <CheckBox x:Name="SkipNoChangesBox" Content="Nevytvářet novou zálohu, když se nic nezměnilo" Margin="0,4" />
+                    <TextBlock Style="{StaticResource Hint}" Text="Stejná data se ukládají jen jednou (i mezi soubory) a komprimují se, takže 30 záloh obvykle zabere jen o málo víc než jedna. U každé zálohy pak uvidíš, jak složka vypadala a co se změnilo." />
+                </StackPanel>
+                <StackPanel x:Name="MirrorPanel" Margin="22,4,0,0">
+                    <CheckBox x:Name="MirrorDeletesBox" Content="Mazat na cíli soubory, které jsem smazal ve zdroji" />
+                    <TextBlock Style="{StaticResource Hint}" Text="Vypnuté = smazané soubory na cíli zůstanou (bezpečnější)." />
+                </StackPanel>
+
+                <!-- ============ Kdy ============ -->
+                <TextBlock Text="Kdy" Style="{StaticResource Header}" />
+                <StackPanel Orientation="Horizontal">
+                    <ComboBox x:Name="ScheduleCombo" Width="170" SelectionChanged="Schedule_Changed">
+                        <ComboBoxItem Content="Ručně" Tag="Manual" />
+                        <ComboBoxItem Content="V intervalu" Tag="Interval" />
+                        <ComboBoxItem Content="Každý den" Tag="Daily" />
+                        <ComboBoxItem Content="Vybrané dny v týdnu" Tag="Weekly" />
+                    </ComboBox>
+                    <StackPanel x:Name="IntervalPanel" Orientation="Horizontal" Margin="10,0,0,0">
+                        <TextBlock Text="každých" VerticalAlignment="Center" />
+                        <TextBox x:Name="IntervalBox" Width="55" Margin="6,0" />
+                        <TextBlock Text="minut" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel x:Name="TimePanel" Orientation="Horizontal" Margin="10,0,0,0">
+                        <TextBlock Text="v" VerticalAlignment="Center" />
+                        <TextBox x:Name="TimeBox" Width="60" Margin="6,0" ToolTip="HH:mm" />
+                    </StackPanel>
+                </StackPanel>
+                <WrapPanel x:Name="DaysPanel" Margin="0,6,0,0">
+                    <CheckBox Content="Po" Tag="Monday" Margin="0,0,10,0" />
+                    <CheckBox Content="Út" Tag="Tuesday" Margin="0,0,10,0" />
+                    <CheckBox Content="St" Tag="Wednesday" Margin="0,0,10,0" />
+                    <CheckBox Content="Čt" Tag="Thursday" Margin="0,0,10,0" />
+                    <CheckBox Content="Pá" Tag="Friday" Margin="0,0,10,0" />
+                    <CheckBox Content="So" Tag="Saturday" Margin="0,0,10,0" />
+                    <CheckBox Content="Ne" Tag="Sunday" Margin="0,0,10,0" />
+                </WrapPanel>
+                <CheckBox x:Name="RunMissedBox" Content="Když byl počítač v naplánovanou dobu vypnutý, zálohovat hned po zapnutí" Margin="0,6,0,0" />
+
+                <!-- ============ Podmínky ============ -->
+                <TextBlock Text="Podmínky – záloha počká, dokud nejsou splněné" Style="{StaticResource Header}" />
+                <CheckBox x:Name="AcOnlyBox" Content="Jen když je notebook na nabíječce" Margin="0,2" />
+                <StackPanel Orientation="Horizontal" Margin="0,2">
+                    <TextBlock Text="Na baterii jen když je nabitá aspoň na" VerticalAlignment="Center" />
+                    <TextBox x:Name="MinBatteryBox" Width="45" Margin="6,0" />
+                    <TextBlock Text="% (0 = nehlídat)" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,2">
+                    <CheckBox x:Name="WindowBox" Content="Jen v časovém okně od" VerticalAlignment="Center" />
+                    <TextBox x:Name="WindowFromBox" Width="55" Margin="6,0" />
+                    <TextBlock Text="do" VerticalAlignment="Center" />
+                    <TextBox x:Name="WindowToBox" Width="55" Margin="6,0" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,2">
+                    <TextBlock Text="Jen když nejsem u počítače aspoň" VerticalAlignment="Center" />
+                    <TextBox x:Name="IdleBox" Width="45" Margin="6,0" />
+                    <TextBlock Text="minut (0 = nehlídat)" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock Text="Nezálohovat, dokud běží tyto programy (jeden na řádek, např. Fusion360, steam):" Margin="0,6,0,2" />
+                <TextBox x:Name="ProcessesBox" AcceptsReturn="True" Height="54" VerticalScrollBarVisibility="Auto" />
+                <TextBlock Style="{StaticResource Hint}" Text="Cíl musí být dostupný vždy – když síťový disk nejde, záloha se zkusí znovu později." />
+
+                <!-- ============ Výjimky ============ -->
+                <TextBlock Text="Vynechat (jeden vzor na řádek)" Style="{StaticResource Header}" />
+                <TextBox x:Name="ExcludesBox" AcceptsReturn="True" Height="90" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" />
+                <TextBlock Style="{StaticResource Hint}" Text="node_modules = složka kdekoliv · *.tmp = podle přípony · Projekty/*/bin = cesta od zálohované složky · ** = libovolně hluboko" />
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>
