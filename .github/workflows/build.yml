@@ -38,6 +38,10 @@ jobs:
           dotnet publish src/TimeVault.Tray    -c Release -r win-x64 --self-contained true -p:Version=$v -o publish
           Compress-Archive -Path publish/* -DestinationPath "TimeVault-$v-portable.zip"
 
+      - name: Smoke test (service + pipe + backup + restore + tray start)
+        shell: pwsh
+        run: ./tests/smoke.ps1 -PublishDir publish
+
       - name: Installer
         shell: pwsh
         run: |
