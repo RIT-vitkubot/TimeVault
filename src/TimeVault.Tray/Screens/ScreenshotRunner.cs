@@ -156,6 +156,17 @@ public static class ScreenshotRunner
             });
         }
 
+        await Step("target-test", theme, async () =>
+        {
+            var ed = new TargetEditorPage(Json.Clone(App.State.Config!.Targets.First(x => x.Id == "t-nas")), false);
+            w.ShowEditor(ed);
+            await Settle(400);
+            ed.StartTest();
+            await Settle(900);
+            await SaveFull(w, $"14e-editor-cile-nas-test-{theme}-cely");
+            w.CloseEditor("targets");
+        });
+
         await Step("settings-log", theme, async () =>
         {
             w.Navigate("settings");

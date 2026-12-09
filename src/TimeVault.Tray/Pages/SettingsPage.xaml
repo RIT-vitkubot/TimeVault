@@ -32,7 +32,7 @@
                     <TextBlock Text="dní" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource TvSecondary}" FontSize="13" Width="34" />
                 </StackPanel>
             </c:SettingRow>
-            <TextBlock x:Name="SaveState" Style="{StaticResource TvCaption}" Margin="4,2,0,0" />
+            <TextBlock x:Name="SaveState" Style="{StaticResource TvCaption}" Margin="4,2,0,0" Visibility="Collapsed" />
 
             <!-- ================= aktualizace ================= -->
             <TextBlock Text="Aktualizace" Style="{StaticResource TvSectionHeader}" />
@@ -66,7 +66,7 @@
                     <TextBlock x:Name="ServiceState" FontSize="13" VerticalAlignment="Center" />
                 </StackPanel>
             </c:SettingRow>
-            <c:SettingRow Header="Protokol služby" Icon="DocumentText24" Description="Podrobný záznam činnosti služby – hodí se při řešení problémů.">
+            <c:SettingRow x:Name="LogRow" Header="Protokol služby" Icon="DocumentText24" Description="Podrobný záznam činnosti služby – hodí se při řešení problémů.">
                 <StackPanel Orientation="Horizontal">
                     <ui:Button x:Name="LogButton" Content="Zobrazit" Click="Log_Click" />
                     <ui:Button x:Name="CopyLogButton" Content="Kopírovat" Margin="8,0,0,0" Click="CopyLog_Click" Visibility="Collapsed" />

@@ -24,6 +24,7 @@ public partial class SettingsPage : UserControl, IPage
         _saveTimer.Tick += async (_, _) => { _saveTimer.Stop(); await SaveGeneralAsync(); };
         Loaded += (_, _) => { State.Changed += Refresh; State.ConfigChanged += LoadConfig; State.UpdateChanged += Refresh; };
         Unloaded += (_, _) => { State.Changed -= Refresh; State.ConfigChanged -= LoadConfig; State.UpdateChanged -= Refresh; };
+        LogRow.Bottom = null; // attached when the log is shown (an empty Bottom still takes space)
         AboutTitle.Text = $"TimeVault {UpdateChecker.CurrentVersion.ToString(3)}";
         LoadConfig();
     }
@@ -97,16 +98,22 @@ public partial class SettingsPage : UserControl, IPage
         Schedule();
     }
 
+    private void SetSaveState(string text)
+    {
+        SaveState.Text = text;
+        SaveState.Visibility = Vis.Of(text.Length > 0);
+    }
+
     private void Schedule()
     {
-        SaveState.Text = "Ukládám…";
+        SetSaveState("Ukládám…");
         _saveTimer.Stop();
         _saveTimer.Start();
     }
 
     private async Task SaveGeneralAsync()
     {
-        if (!State.Online || State.Config == null) { SaveState.Text = "Služba neběží – změny nejde uložit."; return; }
+        if (!State.Online || State.Config == null) { SetSaveState("Služba neběží – změny nejde uložit."); return; }
         var cfg = State.EditableConfig();
         cfg.General.Theme = (ThemeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "System";
         cfg.General.RetryAfterFailureMinutes = Math.Clamp((int)Math.Round(RetryBox.Value ?? 30), 5, 1440);
@@ -115,11 +122,11 @@ public partial class SettingsPage : UserControl, IPage
         try
         {
             await State.SaveConfigAsync(cfg);
-            SaveState.Text = "Uloženo.";
+            SetSaveState("Uloženo.");
         }
         catch (Exception ex)
         {
-            SaveState.Text = "";
+            SetSaveState("");
             Shell.ShowMessage("Nastavení nejde uložit: " + ex.Message);
         }
     }
@@ -232,6 +239,7 @@ public partial class SettingsPage : UserControl, IPage
         {
             var text = await State.Api.GetLogAsync();
             LogBox.Text = string.IsNullOrWhiteSpace(text) ? "Protokol je prázdný." : text;
+            LogRow.Bottom = LogBox;
             LogBox.Visibility = Visibility.Visible;
             CopyLogButton.Visibility = Visibility.Visible;
             LogButton.Content = "Obnovit";

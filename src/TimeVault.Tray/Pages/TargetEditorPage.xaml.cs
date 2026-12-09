@@ -41,6 +41,7 @@ public partial class TargetEditorPage : UserControl
         _target = target;
         _isNew = isNew;
         InitializeComponent();
+        TestRow.Bottom = null; // attached on first test
         Load();
         _loading = false;
         Unloaded += (_, _) => _authCts?.Cancel();
@@ -430,6 +431,9 @@ public partial class TargetEditorPage : UserControl
         RcStatusText.Text = text;
     }
 
+    /// <summary>Screenshot mode: run the connection test.</summary>
+    public void StartTest() => Test_Click(this, new RoutedEventArgs());
+
     /// <summary>Screenshot mode: show the "add a new cloud account" form.</summary>
     public void ShowNewAccountForm()
     {
@@ -541,7 +545,7 @@ public partial class TargetEditorPage : UserControl
 
     private void HideError() { ErrorBar.IsOpen = false; ErrorBar.Visibility = Visibility.Collapsed; }
 
-    private void HideTest() { if (TestResult != null) TestResult.Visibility = Visibility.Collapsed; }
+    private void HideTest() { if (TestRow != null) TestRow.Bottom = null; }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => Shell.CloseEditor("targets");
 
@@ -552,6 +556,7 @@ public partial class TargetEditorPage : UserControl
         if (err != null) { ShowError(err); return; }
         HideError();
         TestButton.IsEnabled = false;
+        TestRow.Bottom = TestResult;
         TestResult.Visibility = Visibility.Visible;
         TestRing.Visibility = Visibility.Visible;
         TestIcon.Visibility = Visibility.Collapsed;

@@ -295,7 +295,7 @@
                         <TextBlock Text="KB/s" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource TvSecondary}" FontSize="13" />
                     </StackPanel>
                 </c:SettingRow>
-                <c:SettingRow Header="Otestovat připojení" Icon="PlugConnected24" Description="Služba se zkusí připojit s těmito údaji, zapsat zkušební soubor a zjistit volné místo.">
+                <c:SettingRow x:Name="TestRow" Header="Otestovat připojení" Icon="PlugConnected24" Description="Služba se zkusí připojit s těmito údaji, zapsat zkušební soubor a zjistit volné místo.">
                     <ui:Button x:Name="TestButton" Content="Otestovat" Icon="{ui:SymbolIcon PlugConnected24}" Click="Test_Click" MinWidth="120" />
                     <c:SettingRow.Bottom>
                         <Border x:Name="TestResult" Margin="38,0,0,0" Padding="12,8" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}" Visibility="Collapsed">
