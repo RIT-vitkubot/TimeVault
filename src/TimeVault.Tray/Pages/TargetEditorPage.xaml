@@ -1,0 +1,313 @@
+<UserControl x:Class="TimeVault.Tray.Pages.TargetEditorPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             xmlns:c="clr-namespace:TimeVault.Tray.Controls">
+    <UserControl.Resources>
+        <Style x:Key="KindCard" TargetType="RadioButton">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" CornerRadius="8" BorderThickness="1" Padding="14,12"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
+                                <Setter TargetName="Bd" Property="Padding" Value="13,11" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Field" TargetType="ui:TextBox" BasedOn="{StaticResource {x:Type ui:TextBox}}">
+            <Setter Property="Width" Value="340" />
+        </Style>
+        <Style x:Key="Secret" TargetType="ui:PasswordBox" BasedOn="{StaticResource {x:Type ui:PasswordBox}}">
+            <Setter Property="Width" Value="340" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- header -->
+        <Grid Margin="32,4,36,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <ui:Button Appearance="Transparent" Icon="{ui:SymbolIcon ArrowLeft24}" Padding="8" Click="Cancel_Click" ToolTip="Zpět" VerticalAlignment="Center" Margin="-8,0,8,0" />
+            <StackPanel Grid.Column="1">
+                <TextBlock Text="Cíle" Style="{StaticResource TvSecondary}" FontSize="13" />
+                <TextBlock x:Name="TitleText" Text="Upravit cíl" Style="{StaticResource TvPageTitle}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
+                <ui:Button Content="Zrušit" Click="Cancel_Click" Margin="0,0,8,0" MinWidth="96" />
+                <ui:Button x:Name="SaveButton" Appearance="Primary" Icon="{ui:SymbolIcon Save24}" Content="Uložit" Click="Save_Click" MinWidth="110" />
+            </StackPanel>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="32,0,36,32">
+                <ui:InfoBar x:Name="ErrorBar" Severity="Error" Title="Nejde uložit" IsClosable="True" Visibility="Collapsed" Margin="0,0,0,8" />
+
+                <!-- ================= typ ================= -->
+                <TextBlock Text="Typ cíle" Style="{StaticResource TvSectionHeader}" Margin="2,4,0,8" />
+                <UniformGrid x:Name="KindGrid" Columns="3" Margin="0,0,-6,0">
+                    <RadioButton x:Name="KindFolder" Style="{StaticResource KindCard}" GroupName="kind" Tag="Folder" Checked="Kind_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Server24" FontSize="22" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top" />
+                            <StackPanel Margin="12,0,0,0">
+                                <TextBlock Text="Složka / síťový disk" FontWeight="SemiBold" FontSize="13.5" />
+                                <TextBlock Text="NAS, sdílená složka, jiný disk" Style="{StaticResource TvCaption}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="KindDrive" Style="{StaticResource KindCard}" GroupName="kind" Tag="ExternalDrive" Checked="Kind_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="UsbStick24" FontSize="22" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top" />
+                            <StackPanel Margin="12,0,0,0">
+                                <TextBlock Text="Externí disk" FontWeight="SemiBold" FontSize="13.5" />
+                                <TextBlock Text="USB disk, pozná se i s jiným písmenem" Style="{StaticResource TvCaption}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="KindSftp" Style="{StaticResource KindCard}" GroupName="kind" Tag="Sftp" Checked="Kind_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Code24" FontSize="22" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top" />
+                            <StackPanel Margin="12,0,0,0">
+                                <TextBlock Text="SFTP server" FontWeight="SemiBold" FontSize="13.5" />
+                                <TextBlock Text="VPS, Linux server, NAS přes SSH" Style="{StaticResource TvCaption}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="KindS3" Style="{StaticResource KindCard}" GroupName="kind" Tag="S3" Checked="Kind_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Database24" FontSize="22" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top" />
+                            <StackPanel Margin="12,0,0,0">
+                                <TextBlock Text="S3 úložiště" FontWeight="SemiBold" FontSize="13.5" />
+                                <TextBlock Text="AWS, Backblaze B2, Cloudflare R2, MinIO" Style="{StaticResource TvCaption}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="KindWebDav" Style="{StaticResource KindCard}" GroupName="kind" Tag="WebDav" Checked="Kind_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Globe24" FontSize="22" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top" />
+                            <StackPanel Margin="12,0,0,0">
+                                <TextBlock Text="WebDAV" FontWeight="SemiBold" FontSize="13.5" />
+                                <TextBlock Text="Nextcloud, ownCloud, Synology" Style="{StaticResource TvCaption}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="KindRclone" Style="{StaticResource KindCard}" GroupName="kind" Tag="Rclone" Checked="Kind_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Cloud24" FontSize="22" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top" />
+                            <StackPanel Margin="12,0,0,0">
+                                <TextBlock Text="Cloud" FontWeight="SemiBold" FontSize="13.5" />
+                                <TextBlock Text="Google Disk, OneDrive, Dropbox a další" Style="{StaticResource TvCaption}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </RadioButton>
+                </UniformGrid>
+
+                <TextBlock Text="Základní" Style="{StaticResource TvSectionHeader}" />
+                <c:SettingRow Header="Název" Description="Pod tímto jménem uvidíš cíl u záloh, v přehledu i v ikoně v oznamovací oblasti." Icon="Tag24">
+                    <ui:TextBox x:Name="NameBox" Style="{StaticResource Field}" PlaceholderText="např. NAS v obýváku" TextChanged="NameBox_TextChanged" />
+                </c:SettingRow>
+
+                <TextBlock Text="Připojení" Style="{StaticResource TvSectionHeader}" />
+
+                <!-- ================= Folder / SMB ================= -->
+                <StackPanel x:Name="FolderPanel">
+                    <c:SettingRow Header="Cesta" Icon="FolderOpen24"
+                                  Description="Místní složka (D:\Zálohy) nebo síťové sdílení (\\NAS\zalohy). Mapované jednotky (Z:) služba nevidí – použij cestu \\server\…">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:TextBox x:Name="FolderPathBox" Width="300" PlaceholderText="\\NAS\zalohy" />
+                            <ui:Button Content="Vybrat…" Margin="8,0,0,0" Click="PickFolder_Click" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <c:SettingRow Header="Uživatel" Icon="Person24" Description="Jen pro síťové sdílení, např. vitek nebo NAS\vitek. Prázdné = bez přihlášení.">
+                        <ui:TextBox x:Name="FolderUserBox" Style="{StaticResource Field}" PlaceholderText="nepovinné" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Heslo" Icon="Password24" x:Name="FolderPassRow" Description="Uloží se zašifrovaně ve službě.">
+                        <ui:PasswordBox x:Name="FolderPassBox" Style="{StaticResource Secret}" />
+                    </c:SettingRow>
+                </StackPanel>
+
+                <!-- ================= External drive ================= -->
+                <StackPanel x:Name="DrivePanel">
+                    <c:SettingRow Header="Disk" Icon="UsbStick24"
+                                  Description="Disk se pozná podle jedinečného ID svazku, takže nevadí, když dostane jiné písmeno jednotky. Záloha se spustí, když disk připojíš.">
+                        <StackPanel Orientation="Horizontal">
+                            <ComboBox x:Name="DriveBox" Width="300" DisplayMemberPath="Display" />
+                            <ui:Button Icon="{ui:SymbolIcon ArrowClockwise24}" Margin="8,0,0,0" Click="RefreshDrives_Click" ToolTip="Znovu načíst disky" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <TextBlock x:Name="DriveInfo" Style="{StaticResource TvSecondary}" Margin="56,0,0,8" Visibility="Collapsed" />
+                    <c:SettingRow Header="Složka na disku" Icon="FolderOpen24" Description="Do které složky na disku se budou zálohy ukládat.">
+                        <ui:TextBox x:Name="DrivePathBox" Style="{StaticResource Field}" PlaceholderText="TimeVault" />
+                    </c:SettingRow>
+                </StackPanel>
+
+                <!-- ================= SFTP ================= -->
+                <StackPanel x:Name="SftpPanel">
+                    <c:SettingRow Header="Server" Icon="Server24" Description="Adresa serveru a port SSH (obvykle 22).">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:TextBox x:Name="SftpHostBox" Width="230" PlaceholderText="server.cz nebo 192.168.1.10" />
+                            <ui:NumberBox x:Name="SftpPortBox" Width="102" Margin="8,0,0,0" Minimum="1" Maximum="65535" MaxDecimalPlaces="0" ClearButtonEnabled="False" SpinButtonPlacementMode="Hidden" Value="22" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <c:SettingRow Header="Uživatel" Icon="Person24">
+                        <ui:TextBox x:Name="SftpUserBox" Style="{StaticResource Field}" PlaceholderText="backup" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Přihlášení" Icon="Key24" Description="Soukromý klíč je bezpečnější než heslo.">
+                        <ComboBox x:Name="SftpAuthBox" Width="340" SelectionChanged="SftpAuth_Changed">
+                            <ComboBoxItem Content="Soukromým klíčem (OpenSSH / PEM)" Tag="key" />
+                            <ComboBoxItem Content="Heslem" Tag="password" />
+                        </ComboBox>
+                    </c:SettingRow>
+                    <c:SettingRow x:Name="SftpPassRow" Header="Heslo" Icon="Password24" Description="Uloží se zašifrovaně ve službě.">
+                        <ui:PasswordBox x:Name="SftpPassBox" Style="{StaticResource Secret}" />
+                    </c:SettingRow>
+                    <c:SettingRow x:Name="SftpKeyRow" Header="Soukromý klíč" Icon="Certificate24" Description="Vlož obsah klíče nebo ho načti ze souboru (např. id_ed25519). Klíč nesmí mít heslo.">
+                        <ui:Button Content="Načíst ze souboru…" Icon="{ui:SymbolIcon FolderOpen24}" Click="LoadKey_Click" />
+                        <c:SettingRow.Bottom>
+                            <ui:TextBox x:Name="SftpKeyBox" Margin="38,0,0,0" Height="110" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" FontSize="12"
+                                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" PlaceholderText="-----BEGIN OPENSSH PRIVATE KEY-----" />
+                        </c:SettingRow.Bottom>
+                    </c:SettingRow>
+                    <c:SettingRow Header="Složka na serveru" Icon="FolderOpen24" Description="Absolutní cesta (/srv/backup) nebo relativní k domovské složce.">
+                        <ui:TextBox x:Name="SftpPathBox" Style="{StaticResource Field}" PlaceholderText="/srv/backup" />
+                    </c:SettingRow>
+                    <TextBlock x:Name="SftpFingerprint" Style="{StaticResource TvCaption}" Margin="56,2,0,6" Visibility="Collapsed" />
+                </StackPanel>
+
+                <!-- ================= S3 ================= -->
+                <StackPanel x:Name="S3Panel">
+                    <c:SettingRow Header="Poskytovatel" Icon="Building24" Description="Vyplní adresu serveru (endpoint) podle poskytovatele.">
+                        <ComboBox x:Name="S3PresetBox" Width="340" SelectionChanged="S3Preset_Changed">
+                            <ComboBoxItem Content="Amazon S3 (AWS)" Tag="aws" />
+                            <ComboBoxItem Content="Backblaze B2" Tag="b2" />
+                            <ComboBoxItem Content="Cloudflare R2" Tag="r2" />
+                            <ComboBoxItem Content="MinIO" Tag="minio" />
+                            <ComboBoxItem Content="Vlastní (Wasabi, Synology C2, …)" Tag="custom" />
+                        </ComboBox>
+                    </c:SettingRow>
+                    <c:SettingRow Header="Endpoint" Icon="Link24" x:Name="S3EndpointRow" Description="Adresa S3 serveru.">
+                        <ui:TextBox x:Name="S3EndpointBox" Style="{StaticResource Field}" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Region" Icon="Globe24" Description="Např. eu-central-1 (AWS) nebo eu-central-003 (B2). U R2 a MinIO stačí auto.">
+                        <ui:TextBox x:Name="S3RegionBox" Style="{StaticResource Field}" PlaceholderText="eu-central-1" LostFocus="S3Region_LostFocus" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Bucket" Icon="Archive24" Description="Bucket musí existovat. Doporučujeme zapnout v něm verzování nebo object lock.">
+                        <ui:TextBox x:Name="S3BucketBox" Style="{StaticResource Field}" PlaceholderText="moje-zalohy" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Access key" Icon="Person24" Description="ID přístupového klíče (u B2 keyID).">
+                        <ui:TextBox x:Name="S3KeyBox" Style="{StaticResource Field}" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Secret key" Icon="Password24" x:Name="S3SecretRow" Description="Tajný klíč (u B2 applicationKey). Uloží se zašifrovaně ve službě.">
+                        <ui:PasswordBox x:Name="S3SecretBox" Style="{StaticResource Secret}" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Prefix" Icon="FolderOpen24" Description="Složka uvnitř bucketu. Prázdné = kořen bucketu.">
+                        <ui:TextBox x:Name="S3PrefixBox" Style="{StaticResource Field}" PlaceholderText="timevault" />
+                    </c:SettingRow>
+                </StackPanel>
+
+                <!-- ================= WebDAV ================= -->
+                <StackPanel x:Name="WebDavPanel">
+                    <c:SettingRow Header="Adresa serveru" Icon="Link24" Description="Např. https://cloud.example.cz/remote.php/dav/files/vitek (Nextcloud).">
+                        <ui:TextBox x:Name="DavUrlBox" Style="{StaticResource Field}" PlaceholderText="https://" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Uživatel" Icon="Person24">
+                        <ui:TextBox x:Name="DavUserBox" Style="{StaticResource Field}" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Heslo" Icon="Password24" x:Name="DavPassRow" Description="U Nextcloudu použij heslo aplikace. Uloží se zašifrovaně ve službě.">
+                        <ui:PasswordBox x:Name="DavPassBox" Style="{StaticResource Secret}" />
+                    </c:SettingRow>
+                    <c:SettingRow Header="Složka" Icon="FolderOpen24" Description="Složka na serveru, kam se budou zálohy ukládat.">
+                        <ui:TextBox x:Name="DavPathBox" Style="{StaticResource Field}" PlaceholderText="Zálohy/TimeVault" />
+                    </c:SettingRow>
+                </StackPanel>
+
+                <!-- ================= rclone ================= -->
+                <StackPanel x:Name="RclonePanel">
+                    <c:SettingRow Header="Účet" Icon="Cloud24" Description="Použij už přihlášený účet, nebo přidej nový.">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="RcExisting" Content="Existující" GroupName="rc" Checked="RcMode_Changed" Margin="0,0,12,0" />
+                            <RadioButton x:Name="RcNew" Content="Přidat nový účet" GroupName="rc" Checked="RcMode_Changed" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <c:SettingRow x:Name="RcRemoteRow" Header="Připojený účet" Icon="PersonAccounts24" Description="Účty, které TimeVault už zná.">
+                        <StackPanel Orientation="Horizontal">
+                            <ComboBox x:Name="RcRemoteBox" Width="300" />
+                            <ui:Button Icon="{ui:SymbolIcon ArrowClockwise24}" Margin="8,0,0,0" Click="RcRefresh_Click" ToolTip="Znovu načíst" />
+                        </StackPanel>
+                    </c:SettingRow>
+                    <StackPanel x:Name="RcNewPanel">
+                        <c:SettingRow Header="Služba" Icon="CloudAdd24" Description="Více než 70 cloudových služeb přes rclone.">
+                            <ComboBox x:Name="RcProviderBox" Width="340" SelectionChanged="RcProvider_Changed" />
+                        </c:SettingRow>
+                        <c:SettingRow Header="Název připojení" Icon="Tag24" Description="Jen písmena bez diakritiky, číslice, - a _.">
+                            <ui:TextBox x:Name="RcNameBox" Style="{StaticResource Field}" PlaceholderText="gdrive" />
+                        </c:SettingRow>
+                        <c:SettingRow x:Name="RcOAuthRow" Header="Přihlášení" Icon="PersonKey20"
+                                      Description="Otevře se prohlížeč, přihlásíš se ke svému účtu a povolíš TimeVault přístup. Heslo TimeVault nikdy nevidí.">
+                            <ui:Button x:Name="RcLoginButton" Appearance="Primary" Icon="{ui:SymbolIcon Open24}" Content="Přihlásit se v prohlížeči" Click="RcLogin_Click" />
+                        </c:SettingRow>
+                        <c:SettingRow x:Name="RcFormRow" Header="Přihlašovací údaje" Icon="Password24" Description="Povinné údaje služby.">
+                            <ui:Button x:Name="RcCreateButton" Appearance="Primary" Icon="{ui:SymbolIcon Add24}" Content="Vytvořit připojení" Click="RcCreate_Click" />
+                            <c:SettingRow.Bottom>
+                                <StackPanel x:Name="RcOptionsPanel" Margin="38,0,0,0" />
+                            </c:SettingRow.Bottom>
+                        </c:SettingRow>
+                    </StackPanel>
+                    <Border x:Name="RcStatus" Margin="0,0,0,3" Padding="16,10" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:ProgressRing x:Name="RcStatusRing" IsIndeterminate="True" Width="16" Height="16" Margin="0,0,10,0" />
+                            <ui:SymbolIcon x:Name="RcStatusIcon" Style="{StaticResource TvStatusIcon}" FontSize="16" Margin="0,0,8,0" />
+                            <TextBlock x:Name="RcStatusText" Style="{StaticResource TvBody}" FontSize="13" VerticalAlignment="Center" MaxWidth="700" />
+                        </StackPanel>
+                    </Border>
+                    <c:SettingRow Header="Složka v cloudu" Icon="FolderOpen24" Description="Kam v cloudu se budou zálohy ukládat. Složka se vytvoří sama.">
+                        <ui:TextBox x:Name="RcPathBox" Style="{StaticResource Field}" PlaceholderText="Zálohy/TimeVault" />
+                    </c:SettingRow>
+                </StackPanel>
+
+                <!-- ================= ostatní ================= -->
+                <TextBlock Text="Rychlost a test" Style="{StaticResource TvSectionHeader}" />
+                <c:SettingRow Header="Omezit rychlost odesílání" Icon="TopSpeed24" Description="V KB/s, 0 = bez omezení. Hodí se, když záloha přes internet zahlcuje linku.">
+                    <StackPanel Orientation="Horizontal">
+                        <ui:NumberBox x:Name="LimitBox" Width="150" Minimum="0" MaxDecimalPlaces="0" ClearButtonEnabled="False" SpinButtonPlacementMode="Inline" SmallChange="256" LargeChange="1024" />
+                        <TextBlock Text="KB/s" VerticalAlignment="Center" Margin="8,0,0,0" Style="{StaticResource TvSecondary}" FontSize="13" />
+                    </StackPanel>
+                </c:SettingRow>
+                <c:SettingRow Header="Otestovat připojení" Icon="PlugConnected24" Description="Služba se zkusí připojit s těmito údaji, zapsat zkušební soubor a zjistit volné místo.">
+                    <ui:Button x:Name="TestButton" Content="Otestovat" Icon="{ui:SymbolIcon PlugConnected24}" Click="Test_Click" MinWidth="120" />
+                    <c:SettingRow.Bottom>
+                        <Border x:Name="TestResult" Margin="38,0,0,0" Padding="12,8" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:ProgressRing x:Name="TestRing" IsIndeterminate="True" Width="16" Height="16" Margin="0,0,10,0" />
+                                <ui:SymbolIcon x:Name="TestIcon" Style="{StaticResource TvStatusIcon}" FontSize="16" Margin="0,0,8,0" />
+                                <TextBlock x:Name="TestText" Style="{StaticResource TvBody}" FontSize="13" VerticalAlignment="Center" MaxWidth="700" />
+                            </StackPanel>
+                        </Border>
+                    </c:SettingRow.Bottom>
+                </c:SettingRow>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

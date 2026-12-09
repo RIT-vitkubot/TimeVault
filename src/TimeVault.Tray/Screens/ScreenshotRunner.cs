@@ -137,9 +137,64 @@ public static class ScreenshotRunner
                 w.ShowEditor(new TargetEditorPage(Json.Clone(t), false));
                 await Settle(700);
                 Save(w, $"{file}-{theme}");
+                SaveFull(w, $"{file}-{theme}-cely");
                 w.CloseEditor("targets");
             });
         }
+
+        foreach (var (kind, file) in new[] { (TargetKind.Folder, "14b-novy-cil-slozka"), (TargetKind.WebDav, "14c-novy-cil-webdav"), (TargetKind.Rclone, "14d-novy-cil-cloud") })
+        {
+            await Step(file, theme, async () =>
+            {
+                var ed = new TargetEditorPage(new BackupTarget { Kind = kind, Name = kind == TargetKind.Folder ? "Síťový disk" : kind == TargetKind.WebDav ? "Nextcloud" : "Cloud" }, true);
+                w.ShowEditor(ed);
+                await Settle(500);
+                if (kind == TargetKind.Rclone) ed.ShowNewAccountForm();
+                await Settle(400);
+                SaveFull(w, $"{file}-{theme}-cely");
+                w.CloseEditor("targets");
+            });
+        }
+
+        await Step("settings-log", theme, async () =>
+        {
+            w.Navigate("settings");
+            await Settle(300);
+            await ((SettingsPage)w.GetPage("settings")).ShowLogAsync();
+            await Settle(400);
+            SaveFull(w, $"08b-nastaveni-protokol-{theme}-cela");
+        });
+
+        await Step("offline", theme, async () =>
+        {
+            var real = App.State;
+            var offline = new AppState(new OfflineApi());
+            await offline.RefreshAsync();
+            w.Close();
+            await Settle(200);
+            App.SetStateForScreenshots(offline);
+            var ow = App.Instance.ShowMainWindow();
+            AllowLargeWindow(ow);
+            ow.Left = 0; ow.Top = 0; ow.Width = 900; ow.Height = 600;
+            await Settle(100);
+            ow.Width = W; ow.Height = H;
+            foreach (var key in new[] { "dashboard", "jobs", "timeline", "targets", "history", "settings" })
+            {
+                await Step("offline-" + key, theme, async () =>
+                {
+                    ow.Navigate(key);
+                    await Settle(500);
+                    Save(ow, $"30-sluzba-nebezi-{key}-{theme}");
+                });
+            }
+            ow.Close();
+            await Settle(200);
+            App.SetStateForScreenshots(real);
+            w = App.Instance.ShowMainWindow();
+            AllowLargeWindow(w);
+            w.Left = 0; w.Top = 0; w.Width = W; w.Height = H;
+            await Settle(400);
+        });
 
         await Step("dialog", theme, async () =>
         {
@@ -329,7 +384,7 @@ public static class ScreenshotRunner
         public Task<string> GetLogAsync() => Task.FromException<string>(Down());
         public Task<List<RunRecord>> GetRunHistoryAsync(string? jobId, int limit = 1000) => Task.FromException<List<RunRecord>>(Down());
         public Task<List<DriveInfoDto>> ListDrivesAsync() => Task.FromException<List<DriveInfoDto>>(Down());
-        public Task<List<RcloneProvider>> RcloneProvidersAsync() => Task.FromException<List<RcloneProvider>>(Down());
+        public Task<List<RcloneProviderInfo>> RcloneProvidersAsync() => Task.FromException<List<RcloneProviderInfo>>(Down());
         public Task RcloneCreateRemoteAsync(RcloneRemoteRequest request) => Task.FromException(Down());
         public Task<List<string>> RcloneListRemotesAsync() => Task.FromException<List<string>>(Down());
     }

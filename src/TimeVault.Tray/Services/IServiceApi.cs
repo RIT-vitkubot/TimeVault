@@ -39,7 +39,7 @@ public interface IServiceApi
     Task<List<RunRecord>> GetRunHistoryAsync(string? jobId, int limit = 1000);
 
     Task<List<DriveInfoDto>> ListDrivesAsync();
-    Task<List<RcloneProvider>> RcloneProvidersAsync();
+    Task<List<RcloneProviderInfo>> RcloneProvidersAsync();
     Task RcloneCreateRemoteAsync(RcloneRemoteRequest request);
     Task<List<string>> RcloneListRemotesAsync();
 }
@@ -103,7 +103,29 @@ public sealed class PipeServiceApi : IServiceApi
         Call(Commands.GetRunHistory, new HistoryQuery { JobId = jobId, Limit = limit }, 15000, new List<RunRecord>());
 
     public Task<List<DriveInfoDto>> ListDrivesAsync() => Call(Commands.ListDrives, null, 15000, new List<DriveInfoDto>());
-    public Task<List<RcloneProvider>> RcloneProvidersAsync() => Call(Commands.RcloneProviders, null, 30000, new List<RcloneProvider>());
+    public Task<List<RcloneProviderInfo>> RcloneProvidersAsync() => Call(Commands.RcloneProviders, null, 30000, new List<RcloneProviderInfo>());
     public Task RcloneCreateRemoteAsync(RcloneRemoteRequest request) => Call(Commands.RcloneCreateRemote, request, 60000);
     public Task<List<string>> RcloneListRemotesAsync() => Call(Commands.RcloneListRemotes, null, 30000, new List<string>());
+}
+
+/// <summary>rclone backend as serialised by the service (Storage library record: Name, Description, Prefix, UsesOAuth, Options).</summary>
+public sealed class RcloneProviderInfo
+{
+    public string Name { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string? Prefix { get; set; }
+    public bool UsesOAuth { get; set; }
+    public List<RcloneOptionInfo> Options { get; set; } = new();
+    public override string ToString() => string.IsNullOrEmpty(Description) ? Name : Description;
+}
+
+public sealed class RcloneOptionInfo
+{
+    public string Name { get; set; } = "";
+    public string? Help { get; set; }
+    public bool Required { get; set; }
+    public bool IsPassword { get; set; }
+    public bool Advanced { get; set; }
+    public string? Default { get; set; }
+    public List<string>? Examples { get; set; }
 }

@@ -13,6 +13,9 @@ public partial class App : Application
     public static App Instance => (App)Current;
     public static AppState State { get; private set; } = null!;
 
+    /// <summary>--screenshots only: render the main window against another state (e.g. a stopped service).</summary>
+    internal static void SetStateForScreenshots(AppState state) => State = state;
+
     private Mutex? _single;
     private TrayIcon? _tray;
     private MainWindow? _window;

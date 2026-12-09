@@ -257,13 +257,32 @@ public sealed class DemoServiceApi : IServiceApi
         new() { VolumeId = @"\\?\Volume{0a9b8c7d-1111-2222-3333-444455556666}\", Label = "SANDISK", Letter = "F:", TotalBytes = 58 * GB, FreeBytes = 41 * GB, Removable = true, FileSystem = "exFAT" },
     });
 
-    public Task<List<RcloneProvider>> RcloneProvidersAsync() => Task.FromResult(new List<RcloneProvider>
+    public Task<List<RcloneProviderInfo>> RcloneProvidersAsync() => Task.FromResult(new List<RcloneProviderInfo>
     {
-        new() { Name = "drive", Description = "Google Drive", OAuth = true },
-        new() { Name = "onedrive", Description = "Microsoft OneDrive", OAuth = true },
-        new() { Name = "dropbox", Description = "Dropbox", OAuth = true },
-        new() { Name = "pcloud", Description = "pCloud", OAuth = true },
-        new() { Name = "mega", Description = "Mega", OAuth = false },
+        new() { Name = "drive", Description = "Google Drive", Prefix = "drive", UsesOAuth = true },
+        new() { Name = "onedrive", Description = "Microsoft OneDrive", Prefix = "onedrive", UsesOAuth = true },
+        new() { Name = "dropbox", Description = "Dropbox", Prefix = "dropbox", UsesOAuth = true },
+        new() { Name = "pcloud", Description = "Pcloud", Prefix = "pcloud", UsesOAuth = true },
+        new() { Name = "box", Description = "Box", Prefix = "box", UsesOAuth = true },
+        new()
+        {
+            Name = "mega", Description = "Mega", Prefix = "mega", UsesOAuth = false,
+            Options =
+            {
+                new() { Name = "user", Help = "User name.", Required = true },
+                new() { Name = "pass", Help = "Password.", Required = true, IsPassword = true },
+                new() { Name = "debug", Help = "Output more debug from Mega.", Advanced = true },
+            },
+        },
+        new()
+        {
+            Name = "koofr", Description = "Koofr, Digi Storage and other Koofr-compatible storage providers", Prefix = "koofr", UsesOAuth = false,
+            Options =
+            {
+                new() { Name = "user", Help = "Your user name.", Required = true },
+                new() { Name = "password", Help = "Your password for rclone (generate one at https://app.koofr.net/app/admin/preferences/password).", Required = true, IsPassword = true },
+            },
+        },
     });
 
     public Task RcloneCreateRemoteAsync(RcloneRemoteRequest request) => Task.CompletedTask;
