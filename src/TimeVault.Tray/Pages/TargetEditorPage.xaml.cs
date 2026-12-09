@@ -221,8 +221,7 @@ public partial class TargetEditorPage : UserControl
             choices.AddRange(drives.Select(d => new DriveChoice
             {
                 VolumeId = d.VolumeId, Label = d.Label, Connected = true,
-                Display = $"{d.Letter} {(string.IsNullOrEmpty(d.Label) ? "Disk bez názvu" : d.Label)} · {Fmt.Bytes(d.TotalBytes)}, volno {Fmt.Bytes(d.FreeBytes)}"
-                          + (string.IsNullOrEmpty(d.FileSystem) ? "" : $" · {d.FileSystem}"),
+                Display = $"{d.Letter} {(string.IsNullOrEmpty(d.Label) ? "Disk bez názvu" : d.Label)} · {Fmt.Bytes(d.TotalBytes)}, volno {Fmt.Bytes(d.FreeBytes)}",
             }));
             if (drives.Count == 0) ShowDriveInfo("Žádný externí disk není připojený. Připoj disk a klikni na Znovu načíst.");
         }

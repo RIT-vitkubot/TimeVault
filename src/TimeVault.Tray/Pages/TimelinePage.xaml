@@ -270,18 +270,17 @@
                 <ui:SymbolIcon Symbol="ArrowCounterclockwise24" FontSize="22" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
                 <StackPanel Grid.Column="1" Margin="14,0,16,0" VerticalAlignment="Center">
                     <TextBlock x:Name="RestoreWhat" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="Vyber soubor nebo složku" />
-                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <WrapPanel Margin="0,6,0,0">
                         <RadioButton x:Name="ToOriginal" Content="Na původní místo" IsChecked="True" GroupName="dest" Margin="0,0,16,0" MinWidth="0" Checked="Dest_Changed" />
                         <RadioButton x:Name="ToFolder" Content="Do složky" GroupName="dest" Margin="0,0,8,0" MinWidth="0" Checked="Dest_Changed" />
-                        <ui:Button x:Name="PickDest" Content="Vybrat…" Padding="10,3" Click="PickDest_Click" IsEnabled="False" />
+                        <ui:Button x:Name="PickDest" Content="Vybrat…" Padding="10,3" Click="PickDest_Click" IsEnabled="False" VerticalAlignment="Center" />
                         <TextBlock x:Name="DestText" Style="{StaticResource TvCaption}" VerticalAlignment="Center" Margin="8,0,16,0" MaxWidth="200" />
-                        <TextBlock Text="Když soubor existuje:" Style="{StaticResource TvCaption}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                        <ComboBox x:Name="ConflictBox" Width="190" SelectedIndex="0" Padding="10,4">
+                        <ComboBox x:Name="ConflictBox" Width="210" SelectedIndex="0" Padding="10,4" VerticalAlignment="Center" ToolTip="Co udělat, když soubor na místě obnovy už existuje">
                             <ComboBoxItem Content="Ponechat obě verze" Tag="KeepBoth" />
-                            <ComboBoxItem Content="Přepsat" Tag="Overwrite" />
-                            <ComboBoxItem Content="Přeskočit" Tag="Skip" />
+                            <ComboBoxItem Content="Přepsat existující" Tag="Overwrite" />
+                            <ComboBoxItem Content="Přeskočit existující" Tag="Skip" />
                         </ComboBox>
-                    </StackPanel>
+                    </WrapPanel>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <ui:Button x:Name="RestoreAllButton" Content="Obnovit celou verzi" Margin="0,0,8,0" Click="RestoreAll_Click" />

@@ -120,6 +120,8 @@ public partial class DashboardPage : UserControl, IPage
             }
         }
         SpaceList.ItemsSource = spaces;
+        SpaceEmpty.Visibility = Vis.Of(spaces.Count == 0);
+        SpaceEmpty.Text = State.Online ? "Až proběhne první záloha, uvidíš tu obsazené a volné místo na každém cíli." : "Bez spojení se službou nejde zjistit.";
 
         RefreshChart();
 

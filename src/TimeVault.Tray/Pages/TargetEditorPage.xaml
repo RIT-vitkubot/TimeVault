@@ -153,7 +153,7 @@
                     <c:SettingRow Header="Disk" Icon="UsbStick24"
                                   Description="Disk se pozná podle jedinečného ID svazku, takže nevadí, když dostane jiné písmeno jednotky. Záloha se spustí, když disk připojíš.">
                         <StackPanel Orientation="Horizontal">
-                            <ComboBox x:Name="DriveBox" Width="300" DisplayMemberPath="Display" />
+                            <ComboBox x:Name="DriveBox" Width="340" DisplayMemberPath="Display" />
                             <ui:Button Icon="{ui:SymbolIcon ArrowClockwise24}" Margin="8,0,0,0" Click="RefreshDrives_Click" ToolTip="Znovu načíst disky" />
                         </StackPanel>
                     </c:SettingRow>

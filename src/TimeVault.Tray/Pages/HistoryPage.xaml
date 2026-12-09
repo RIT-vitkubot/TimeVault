@@ -66,7 +66,7 @@
         </Grid>
 
         <!-- table header -->
-        <Border Grid.Row="2" Padding="14,8" CornerRadius="8,8,0,0" BorderThickness="1,1,1,0"
+        <Border Grid.Row="2" Padding="19,8,14,8" CornerRadius="8,8,0,0" BorderThickness="1,1,1,0"
                 Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
             <Grid>
                 <Grid.ColumnDefinitions>

@@ -129,6 +129,7 @@ public partial class TimelinePage : UserControl, IPage
         var job = State.Job(jobId);
         if (job == null) return Task.CompletedTask;
         _suppress = true;
+        if ((JobBox.ItemsSource as IEnumerable<BackupJob>)?.Any(j => j.Id == jobId) != true) JobBox.ItemsSource = State.Config?.Jobs ?? new List<BackupJob>();
         JobBox.SelectedItem = (JobBox.ItemsSource as IEnumerable<BackupJob>)?.FirstOrDefault(j => j.Id == jobId);
         _suppress = false;
         return LoadJobAsync(job, targetId);
@@ -208,7 +209,7 @@ public partial class TimelinePage : UserControl, IPage
         ClearDetail();
         if (_job == null)
         {
-            ShowSnapshotEmpty(State.Config is { Jobs.Count: 0 } ? "Zatím nemáš žádnou zálohu." : "Vyber zálohu.");
+            ShowSnapshotEmpty(!State.Online && State.Config == null ? "Služba TimeVault neběží – verze teď nejde načíst." : State.Config is { Jobs.Count: 0 } ? "Zatím nemáš žádnou zálohu. Přidej ji na stránce Zálohy." : "Vyber zálohu.");
             return;
         }
         ShowSnapshotEmpty("Načítám verze…");

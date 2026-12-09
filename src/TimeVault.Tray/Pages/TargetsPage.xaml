@@ -14,6 +14,14 @@
                 <ui:Button x:Name="AddButton" Appearance="Primary" Icon="{ui:SymbolIcon Add24}" Content="Přidat cíl" HorizontalAlignment="Right" VerticalAlignment="Bottom" Click="Add_Click" />
             </Grid>
 
+            <Border x:Name="OfflineState" Style="{StaticResource TvCard}" Padding="32" Visibility="Collapsed">
+                <StackPanel HorizontalAlignment="Center">
+                    <ui:SymbolIcon Symbol="PlugDisconnected24" FontSize="40" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    <TextBlock x:Name="OfflineTitle" Text="Nastavení teď nejde načíst" Style="{StaticResource TvSubtitle}" HorizontalAlignment="Center" Margin="0,12,0,4" />
+                    <TextBlock x:Name="OfflineText" Text="Cíle se zobrazí, až bude služba TimeVault znovu běžet." Style="{StaticResource TvSecondary}" FontSize="14" HorizontalAlignment="Center" TextAlignment="Center" MaxWidth="520" />
+                </StackPanel>
+            </Border>
+
             <Border x:Name="EmptyState" Style="{StaticResource TvCard}" Padding="32" Visibility="Collapsed">
                 <StackPanel HorizontalAlignment="Center">
                     <ui:SymbolIcon Symbol="Storage24" FontSize="40" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />

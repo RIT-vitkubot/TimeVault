@@ -27,6 +27,7 @@ public partial class JobsPage : UserControl, IPage
     {
         JobCardVM.Sync(_cards, State);
         EmptyState.Visibility = Vis.Of(State.Config != null && State.Config.Jobs.Count == 0);
+        OfflineState.Visibility = Vis.Of(State.Config == null && !State.Online);
     }
 
     private static string? IdOf(object sender) =>

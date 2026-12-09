@@ -72,7 +72,7 @@ public sealed class SimpleChart : FrameworkElement
         var face = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
         FormattedText Ft(string s) => new(s, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, face, 11, text, dpi);
 
-        if (pts == null || pts.Count == 0)
+        if (pts == null || pts.Count == 0 || pts.All(p => p.Value <= 0))
         {
             var t = Ft("Zatím nejsou k dispozici žádná data.");
             dc.DrawText(t, new Point((w - t.Width) / 2, (h - t.Height) / 2));

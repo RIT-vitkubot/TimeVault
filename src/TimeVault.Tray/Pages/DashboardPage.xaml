@@ -132,6 +132,7 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+                        <TextBlock x:Name="SpaceEmpty" Style="{StaticResource TvSecondary}" Visibility="Collapsed" Text="Až proběhne první záloha, uvidíš tu obsazené a volné místo na každém cíli." />
                     </StackPanel>
                 </Border>
             </Grid>

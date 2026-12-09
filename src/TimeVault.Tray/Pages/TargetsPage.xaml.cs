@@ -118,6 +118,7 @@ public partial class TargetsPage : UserControl, IPage
         }
         while (_cards.Count > targets.Count) _cards.RemoveAt(_cards.Count - 1);
         EmptyState.Visibility = Vis.Of(State.Config != null && targets.Count == 0);
+        OfflineState.Visibility = Vis.Of(State.Config == null && !State.Online);
         AddButton.IsEnabled = State.Online;
     }
 

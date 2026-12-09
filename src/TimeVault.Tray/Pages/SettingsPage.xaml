@@ -49,11 +49,11 @@
 
             <!-- ================= nastavení ================= -->
             <TextBlock Text="Záloha nastavení" Style="{StaticResource TvSectionHeader}" />
-            <c:SettingRow Header="Exportovat nastavení" Icon="ArrowExport24"
+            <c:SettingRow Header="Exportovat nastavení" Icon="ArrowUpload24"
                           Description="Uloží zálohy, cíle a nastavení do souboru JSON – bez hesel a klíčů. Hodí se při přeinstalaci nebo na druhý počítač.">
                 <ui:Button x:Name="ExportButton" Content="Exportovat…" Click="Export_Click" />
             </c:SettingRow>
-            <c:SettingRow Header="Importovat nastavení" Icon="ArrowImport24"
+            <c:SettingRow Header="Importovat nastavení" Icon="ArrowDownload24"
                           Description="Nahradí současné zálohy a cíle obsahem souboru. Hesla k cílům a šifrování bude potřeba zadat znovu.">
                 <ui:Button x:Name="ImportButton" Content="Importovat…" Click="Import_Click" />
             </c:SettingRow>

@@ -91,7 +91,7 @@ public static class ScreenshotRunner
                 if (key == "timeline") w.Timeline.SelectTab(0);
                 await Settle(300);
                 Save(w, $"{file}-{theme}");
-                if (key == "settings") SaveFull(w, $"{file}-{theme}-cela");
+                if (key == "settings") await SaveFull(w, $"{file}-{theme}-cela");
             });
         }
 
@@ -115,7 +115,7 @@ public static class ScreenshotRunner
             w.ShowEditor(new JobEditorPage(Json.Clone(job), false));
             await Settle(700);
             Save(w, $"09-editor-zalohy-{theme}");
-            SaveFull(w, $"09-editor-zalohy-{theme}-cely");
+            await SaveFull(w, $"09-editor-zalohy-{theme}-cely");
             w.CloseEditor("jobs");
         });
 
@@ -125,7 +125,7 @@ public static class ScreenshotRunner
             job.Retention.KeepLast = 30;
             w.ShowEditor(new JobEditorPage(job, true));
             await Settle(700);
-            SaveFull(w, $"10-editor-nova-zaloha-{theme}-cely");
+            await SaveFull(w, $"10-editor-nova-zaloha-{theme}-cely");
             w.CloseEditor("jobs");
         });
 
@@ -137,7 +137,7 @@ public static class ScreenshotRunner
                 w.ShowEditor(new TargetEditorPage(Json.Clone(t), false));
                 await Settle(700);
                 Save(w, $"{file}-{theme}");
-                SaveFull(w, $"{file}-{theme}-cely");
+                await SaveFull(w, $"{file}-{theme}-cely");
                 w.CloseEditor("targets");
             });
         }
@@ -151,7 +151,7 @@ public static class ScreenshotRunner
                 await Settle(500);
                 if (kind == TargetKind.Rclone) ed.ShowNewAccountForm();
                 await Settle(400);
-                SaveFull(w, $"{file}-{theme}-cely");
+                await SaveFull(w, $"{file}-{theme}-cely");
                 w.CloseEditor("targets");
             });
         }
@@ -162,7 +162,7 @@ public static class ScreenshotRunner
             await Settle(300);
             await ((SettingsPage)w.GetPage("settings")).ShowLogAsync();
             await Settle(400);
-            SaveFull(w, $"08b-nastaveni-protokol-{theme}-cela");
+            await SaveFull(w, $"08b-nastaveni-protokol-{theme}-cela");
         });
 
         await Step("offline", theme, async () =>
@@ -277,24 +277,20 @@ public static class ScreenshotRunner
         Write(rtb, name);
     }
 
-    /// <summary>Renders the whole scrollable page content (not just the visible part).</summary>
-    private static void SaveFull(MainWindow w, string name)
+    /// <summary>Renders the whole scrollable page: temporarily grows the window so the page fits, then renders it normally.</summary>
+    private static async Task SaveFull(MainWindow w, string name)
     {
         w.UpdateLayout();
         var sv = FindScrollViewer(w.CurrentContent);
-        if (sv?.Content is not FrameworkElement body) return;
-        var width = body.ActualWidth + body.Margin.Left + body.Margin.Right;
-        var height = body.ActualHeight + body.Margin.Top + body.Margin.Bottom;
-        var rtb = new RenderTargetBitmap((int)Math.Ceiling(width), (int)Math.Ceiling(height), 96, 96, PixelFormats.Pbgra32);
-        var dv = new DrawingVisual();
-        using (var dc = dv.RenderOpen())
-        {
-            dc.DrawRectangle(Bg(), null, new Rect(0, 0, width, height));
-            dc.DrawRectangle(new VisualBrush(body) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, body.ActualWidth, body.ActualHeight) },
-                null, new Rect(body.Margin.Left, body.Margin.Top, body.ActualWidth, body.ActualHeight));
-        }
-        rtb.Render(dv);
-        Write(rtb, name);
+        if (sv == null) { Save(w, name); return; }
+        var extra = sv.ExtentHeight - sv.ViewportHeight;
+        if (extra <= 1) { Save(w, name); return; }
+        var old = w.Height;
+        w.Height = old + Math.Min(extra + 2, 3200);
+        await Settle(250);
+        Save(w, name);
+        w.Height = old;
+        await Settle(150);
     }
 
     private static System.Windows.Controls.ScrollViewer? FindScrollViewer(DependencyObject? d)
