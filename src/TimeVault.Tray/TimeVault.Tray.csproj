@@ -9,16 +9,21 @@
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <ApplicationIcon>..\..\assets\timevault.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
-    <!-- WPF and WinForms both define Application, MessageBox, … – only NotifyIcon is used from WinForms, fully qualified. -->
+    <!-- WPF and WinForms both define Application, MessageBox, … – only NotifyIcon/ContextMenuStrip are used from WinForms, fully qualified. -->
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="WPF-UI" Version="3.1.1" />
   </ItemGroup>
   <ItemGroup>
     <Resource Include="..\..\assets\timevault.ico" Link="Assets\timevault.ico" />
     <Resource Include="..\..\assets\timevault-busy.ico" Link="Assets\timevault-busy.ico" />
     <Resource Include="..\..\assets\timevault-error.ico" Link="Assets\timevault-error.ico" />
+    <Resource Include="..\..\assets\timevault-paused.ico" Link="Assets\timevault-paused.ico" />
     <Resource Include="..\..\assets\timevault.png" Link="Assets\timevault.png" />
   </ItemGroup>
   <ItemGroup>
