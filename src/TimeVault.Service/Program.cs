@@ -33,6 +33,7 @@ namespace TimeVault.Service
             Directory.CreateDirectory(Paths.DataDir);
             var version = typeof(Worker).Assembly.GetName().Version?.ToString(3) ?? "?";
             log.Write($"TimeVault služba startuje (verze {version}), data: {Paths.DataDir}");
+            ChildProcessGuard.Enable(log.Write);
 
             var store = new ConfigStore(Paths.ConfigFile);
             if (!File.Exists(Paths.ConfigFile)) store.Save(store.Snapshot());

@@ -27,8 +27,20 @@ jobs:
           $v = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".TrimStart('v') } else { "0.2.${{ github.run_number }}" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
-      - name: Test
-        run: dotnet test tests/TimeVault.Core.Tests -c Release --logger "console;verbosity=normal"
+      - name: Get rclone
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://downloads.rclone.org/rclone-current-windows-amd64.zip -OutFile rclone.zip
+          Expand-Archive rclone.zip -DestinationPath rclone-tmp
+          New-Item -ItemType Directory rclone-bin -Force | Out-Null
+          Copy-Item (Get-ChildItem rclone-tmp -Recurse -Filter rclone.exe | Select-Object -First 1).FullName rclone-bin/rclone.exe
+          "$PWD\rclone-bin" >> $env:GITHUB_PATH
+
+      - name: Test (core)
+        run: dotnet test tests/TimeVault.Core.Tests -c Release --logger "console;verbosity=minimal"
+
+      - name: Test (storage backends against local rclone SFTP/WebDAV/S3 servers)
+        run: dotnet test tests/TimeVault.Storage.Tests -c Release --logger "console;verbosity=minimal"
 
       - name: Publish (self-contained, win-x64, one shared folder)
         shell: pwsh
@@ -36,10 +48,7 @@ jobs:
           $v = "${{ steps.ver.outputs.version }}"
           dotnet publish src/TimeVault.Service -c Release -r win-x64 --self-contained true -p:Version=$v -o publish
           dotnet publish src/TimeVault.Tray    -c Release -r win-x64 --self-contained true -p:Version=$v -o publish
-          # rclone (cloud providers: Google Drive, OneDrive, Dropbox, …)
-          Invoke-WebRequest https://downloads.rclone.org/rclone-current-windows-amd64.zip -OutFile rclone.zip
-          Expand-Archive rclone.zip -DestinationPath rclone-tmp
-          Copy-Item (Get-ChildItem rclone-tmp -Recurse -Filter rclone.exe | Select-Object -First 1).FullName publish/rclone.exe
+          Copy-Item rclone-bin/rclone.exe publish/rclone.exe   # cloud providers via rclone
           Compress-Archive -Path publish/* -DestinationPath "TimeVault-$v-portable.zip"
 
       - name: Smoke test (service + pipe + backup + restore + tray start)

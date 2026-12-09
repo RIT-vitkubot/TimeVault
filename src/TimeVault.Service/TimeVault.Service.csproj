@@ -16,5 +16,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\TimeVault.Core\TimeVault.Core.csproj" />
+    <ProjectReference Include="..\TimeVault.Storage\TimeVault.Storage.csproj" />
   </ItemGroup>
 </Project>
