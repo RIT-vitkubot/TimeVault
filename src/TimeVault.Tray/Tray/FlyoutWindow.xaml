@@ -131,30 +131,7 @@
                                             <TextBlock FontSize="11.5" Text="{Binding CurrentItem}" Foreground="{DynamicResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
                                         </StackPanel>
                                         <!-- targets -->
-                                        <ItemsControl ItemsSource="{Binding Targets}" Margin="24,8,0,0">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate DataType="{x:Type local:TargetLineVM}">
-                                                    <Grid Margin="0,2,0,4" ToolTip="{Binding Tip}">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Grid.RowDefinitions>
-                                                            <RowDefinition Height="Auto" />
-                                                            <RowDefinition Height="Auto" />
-                                                        </Grid.RowDefinitions>
-                                                        <ui:SymbolIcon Symbol="{Binding Symbol}" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                                                        <TextBlock Grid.Column="1" Margin="6,0" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
-                                                            <Run Text="{Binding Name, Mode=OneWay}" /><Run Text=" · " Foreground="{DynamicResource TextFillColorTertiaryBrush}" /><Run Text="{Binding UsedText, Mode=OneWay}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                                        </TextBlock>
-                                                        <TextBlock Grid.Column="2" FontSize="11.5" Text="{Binding FreeText}" Foreground="{DynamicResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" />
-                                                        <ProgressBar Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="6,4,0,0" Height="3" Style="{StaticResource TvMeter}"
-                                                                     Value="{Binding Fraction, Mode=OneWay}" Visibility="{Binding MeterVisibility}" />
-                                                    </Grid>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
+                                        <ItemsControl ItemsSource="{Binding Targets}" Margin="24,8,0,0" ItemTemplate="{StaticResource TvTargetLine}" />
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>

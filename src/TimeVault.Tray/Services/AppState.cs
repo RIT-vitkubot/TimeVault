@@ -137,23 +137,18 @@ public sealed class AppState
         foreach (var job in Config.Jobs.Where(j => j.Enabled))
         {
             var st = StateOf(job.Id);
-            if (st == null) continue;
+            if (st == null || st.Running) continue;
+            int staleFor = st.LastSuccessUtc is { } ls ? (int)(DateTime.UtcNow - ls).TotalDays : -1;
+            bool stale = staleDays > 0 && staleFor >= staleDays;
+            string staleNote = stale ? $" Poslední úspěšná záloha je {staleFor} {Fmt.Plural(staleFor, "den", "dny", "dní")} stará." : "";
             if (st.LastResult == RunResult.Failed)
-                res.Add(new JobProblem(job.Id, job.Name, true, $"Poslední záloha „{job.Name}“ selhala: {st.LastMessage}"));
+                res.Add(new JobProblem(job.Id, job.Name, true, $"Poslední záloha „{job.Name}“ selhala: {st.LastMessage?.TrimEnd('.')}.{staleNote}"));
             else if (st.LastResult == RunResult.Warning)
-                res.Add(new JobProblem(job.Id, job.Name, false, $"Záloha „{job.Name}“ skončila s varováním: {st.LastMessage}"));
-            if (staleDays > 0 && !st.Running)
-            {
-                if (st.LastSuccessUtc == null)
-                {
-                    if (st.LastAttemptUtc != null) res.Add(new JobProblem(job.Id, job.Name, true, $"Záloha „{job.Name}“ zatím ani jednou neproběhla úspěšně."));
-                }
-                else if ((DateTime.UtcNow - st.LastSuccessUtc.Value).TotalDays >= staleDays)
-                {
-                    var days = (int)(DateTime.UtcNow - st.LastSuccessUtc.Value).TotalDays;
-                    res.Add(new JobProblem(job.Id, job.Name, false, $"„{job.Name}“ nemá úspěšnou zálohu už {days} {Fmt.Plural(days, "den", "dny", "dní")}."));
-                }
-            }
+                res.Add(new JobProblem(job.Id, job.Name, false, $"Záloha „{job.Name}“ skončila s varováním: {st.LastMessage?.TrimEnd('.')}.{staleNote}"));
+            else if (stale)
+                res.Add(new JobProblem(job.Id, job.Name, false, $"„{job.Name}“ nemá úspěšnou zálohu už {staleFor} {Fmt.Plural(staleFor, "den", "dny", "dní")}."));
+            else if (st.LastSuccessUtc == null && st.LastAttemptUtc != null && st.LastResult != RunResult.Cancelled)
+                res.Add(new JobProblem(job.Id, job.Name, true, $"Záloha „{job.Name}“ zatím ani jednou neproběhla úspěšně."));
         }
         return res;
     }

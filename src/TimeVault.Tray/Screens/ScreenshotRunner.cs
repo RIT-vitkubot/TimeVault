@@ -72,7 +72,9 @@ public static class ScreenshotRunner
     {
         var w = App.Instance.ShowMainWindow();
         AllowLargeWindow(w);
-        w.Left = 0; w.Top = 0; w.Width = W; w.Height = H;
+        w.Left = 0; w.Top = 0; w.Width = 900; w.Height = 600; // triggers WM_GETMINMAXINFO with the new limits
+        await Settle(100);
+        w.Width = W; w.Height = H;
         await Settle(800);
 
         var pages = new (string key, string file)[]
@@ -296,7 +298,7 @@ public static class ScreenshotRunner
                 mmi.MaxTrackSize = new POINT { X = 4000, Y = 4000 };
                 mmi.MaxSize = new POINT { X = 4000, Y = 4000 };
                 Marshal.StructureToPtr(mmi, lParam, true);
-                handled = true;
+                // not handled: WPF's own handler must read the enlarged limits too
             }
             return IntPtr.Zero;
         });

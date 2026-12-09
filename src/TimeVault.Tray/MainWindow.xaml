@@ -15,7 +15,7 @@
 
         <ui:TitleBar x:Name="TitleBar" Grid.Row="0" Title="TimeVault" Height="44" Padding="16,0,0,0" ShowHelp="False">
             <ui:TitleBar.Icon>
-                <ui:ImageIcon Source="pack://application:,,,/Assets/timevault.png" Width="18" Height="18" />
+                <ui:ImageIcon Source="pack://application:,,,/Assets/timevault.png" Width="18" Height="18" Margin="0,0,6,0" />
             </ui:TitleBar.Icon>
         </ui:TitleBar>
 

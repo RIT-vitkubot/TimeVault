@@ -1,6 +1,7 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+                    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                    xmlns:controls="clr-namespace:TimeVault.Tray.Controls">
 
     <BooleanToVisibilityConverter x:Key="BoolToVis" />
 
@@ -121,6 +122,11 @@
             <Trigger Property="Tag" Value="off">
                 <Setter Property="Symbol" Value="PlugDisconnected24" />
                 <Setter Property="Filled" Value="False" />
+            </Trigger>
+            <Trigger Property="Tag" Value="down">
+                <Setter Property="Symbol" Value="PlugDisconnected24" />
+                <Setter Property="Filled" Value="False" />
+                <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
             </Trigger>
             <Trigger Property="Tag" Value="paused">
                 <Setter Property="Symbol" Value="Pause24" />
@@ -290,4 +296,72 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <!-- ============ settings row ============ -->
+    <Style TargetType="controls:SettingRow">
+        <Setter Property="Margin" Value="0,0,0,3" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="controls:SettingRow">
+                    <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1" CornerRadius="6" Padding="18,12" MinHeight="64" SnapsToDevicePixels="True">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" MinHeight="38" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <ui:SymbolIcon x:Name="Ic" Symbol="{TemplateBinding Icon}" FontSize="20" Margin="2,0,18,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,20,0">
+                                <TextBlock Text="{TemplateBinding Header}" FontSize="14" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock x:Name="Desc" Text="{TemplateBinding Description}" Style="{StaticResource TvSecondary}" Margin="0,1,0,0" />
+                            </StackPanel>
+                            <ContentPresenter Grid.Column="2" VerticalAlignment="Center" />
+                            <ContentPresenter x:Name="Bot" Grid.Row="1" Grid.ColumnSpan="3" Content="{TemplateBinding Bottom}" Margin="0,12,0,2" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Icon" Value="Empty">
+                            <Setter TargetName="Ic" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="Description" Value="{x:Null}">
+                            <Setter TargetName="Desc" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="Bottom" Value="{x:Null}">
+                            <Setter TargetName="Bot" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- target line (used space + free space) shared by flyout and job cards -->
+    <DataTemplate x:Key="TvTargetLine">
+        <Grid Margin="0,2,0,4" ToolTip="{Binding Tip}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <ui:SymbolIcon Symbol="{Binding Symbol}" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Margin="6,0" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+                <Run Text="{Binding Name, Mode=OneWay}" /><Run Text=" · " Foreground="{DynamicResource TextFillColorTertiaryBrush}" /><Run Text="{Binding UsedText, Mode=OneWay}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            </TextBlock>
+            <TextBlock Grid.Column="2" FontSize="11.5" Text="{Binding FreeText}" Foreground="{DynamicResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" />
+            <ProgressBar Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="6,4,0,0" Height="3" Style="{StaticResource TvMeter}"
+                         Value="{Binding Fraction, Mode=OneWay}" Visibility="{Binding MeterVisibility}" />
+        </Grid>
+    </DataTemplate>
 </ResourceDictionary>
