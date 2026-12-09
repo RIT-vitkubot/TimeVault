@@ -74,9 +74,11 @@ public sealed class TargetLineVM : Observable
     public string TargetId { get; init; } = "";
     public string Name { get => _name; set => Set(ref _name, value); }
     public SymbolRegular Symbol { get => _symbol; set => Set(ref _symbol, value); }
-    public string UsedText { get => _used; set => Set(ref _used, value); }
+    public string UsedText { get => _used; set { if (Set(ref _used, value)) Raise(nameof(UsedLine)); } }
     public string FreeText { get => _free; set => Set(ref _free, value); }
-    public string FreeLongText { get => _freeLong; set => Set(ref _freeLong, value); }
+    public string FreeLongText { get => _freeLong; set { if (Set(ref _freeLong, value)) Raise(nameof(UsedLine)); } }
+    /// <summary>"Záloha 31,5 GB · volno 2,8 TB z 3,6 TB" (without a dangling separator when free space is unknown).</summary>
+    public string UsedLine => "Záloha " + _used + (string.IsNullOrEmpty(_freeLong) ? "" : "  ·  " + _freeLong);
     public double Fraction { get => _fraction; set => Set(ref _fraction, value); }
     public Visibility MeterVisibility { get => _meterVis; set => Set(ref _meterVis, value); }
     public string Status { get => _status; set => Set(ref _status, value); }

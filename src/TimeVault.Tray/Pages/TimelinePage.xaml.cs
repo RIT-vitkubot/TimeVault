@@ -145,6 +145,11 @@ public partial class TimelinePage : UserControl, IPage
             fullPath = System.IO.Path.GetFullPath(fullPath.Trim().Trim('"'));
         }
         catch { }
+        if (State.Config == null)
+        {
+            Shell.ShowMessage("Služba TimeVault neběží – historii souboru teď nejde zobrazit.", InfoBarSeverity.Warning, "Nelze zobrazit historii");
+            return;
+        }
         var job = (State.Config?.Jobs ?? new()).Where(j => !string.IsNullOrWhiteSpace(j.SourcePath) && IsUnder(fullPath, j.SourcePath))
             .OrderByDescending(j => j.SourcePath.Length).FirstOrDefault();
         if (job == null)
