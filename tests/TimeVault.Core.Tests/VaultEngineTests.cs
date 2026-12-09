@@ -83,7 +83,9 @@ public class VaultEngineTests
 
         // second target broken → warning, first still succeeds
         var cfg = e.Store.Snapshot();
-        cfg.Targets[1].Path = "/proc/nemozne/" + Guid.NewGuid();
+        var blocker = Path.Combine(t.Path, "soubor-misto-slozky");
+        File.WriteAllText(blocker, "x");
+        cfg.Targets[1].Path = Path.Combine(blocker, "pod"); // a file in the way → the target can't be created on any OS
         e.Store.Save(cfg);
         File.WriteAllText(Path.Combine(e.Src, "doc.txt"), "změna");
         e.Engine.RunNow(JobId(e));
