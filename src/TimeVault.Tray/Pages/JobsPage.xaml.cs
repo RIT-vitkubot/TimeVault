@@ -92,7 +92,7 @@ public partial class JobsPage : UserControl, IPage
         if (sender is FrameworkElement { ContextMenu: { } menu } fe)
         {
             menu.DataContext = fe.DataContext;
-            foreach (var item in menu.Items.OfType<MenuItem>()) item.Tag = IdOf(fe);
+            foreach (var item in menu.Items.OfType<System.Windows.Controls.MenuItem>()) item.Tag = IdOf(fe);
             menu.PlacementTarget = fe;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen = true;

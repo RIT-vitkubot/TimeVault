@@ -318,7 +318,7 @@ public partial class TimelinePage : UserControl, IPage
         DetailMessage.Visibility = Vis.Of(text != null);
     }
 
-    private async Task<T?> Busy<T>(Func<Task<T>> f) where T : class
+    private async Task<T?> RunBusy<T>(Func<Task<T>> f) where T : class
     {
         Busy.Visibility = Visibility.Visible;
         try { return await f(); }
@@ -334,7 +334,7 @@ public partial class TimelinePage : UserControl, IPage
         _browsePath = path.Trim('/');
         BrowsePathText.Text = System.IO.Path.GetFileName(_job.SourcePath.TrimEnd('\\')) + (_browsePath.Length > 0 ? "  ›  " + _browsePath.Replace("/", "  ›  ") : "");
         UpButton.IsEnabled = _browsePath.Length > 0;
-        var items = await Busy(() => State.Api.BrowseAsync(_job.Id, _targetId, _snap.Id, _browsePath));
+        var items = await RunBusy(() => State.Api.BrowseAsync(_job.Id, _targetId, _snap.Id, _browsePath));
         if (items == null) return;
         Tree.ItemsSource = new ObservableCollection<TreeNodeVM>(items.Select(ToNode));
         if (items.Count == 0) ShowDetailMessage("Složka je prázdná.");
@@ -353,7 +353,7 @@ public partial class TimelinePage : UserControl, IPage
 
     private async void Tree_Expanded(object sender, RoutedEventArgs e)
     {
-        if (e.OriginalSource is not TreeViewItem { DataContext: TreeNodeVM node } || node.Loaded || !node.IsDirectory || _job == null || _snap == null) return;
+        if (e.OriginalSource is not System.Windows.Controls.TreeViewItem { DataContext: TreeNodeVM node } || node.Loaded || !node.IsDirectory || _job == null || _snap == null) return;
         node.Loaded = true;
         try
         {
@@ -397,7 +397,7 @@ public partial class TimelinePage : UserControl, IPage
         if (_job == null || _snap == null) return;
         var q = SearchBox.Text.Trim();
         if (q.Length == 0) return;
-        var res = await Busy(() => State.Api.SearchAsync(_job.Id, _targetId, _snap.Id, q));
+        var res = await RunBusy(() => State.Api.SearchAsync(_job.Id, _targetId, _snap.Id, q));
         if (res == null) return;
         SearchList.ItemsSource = res.Select(b => new FileRowVM
         {
@@ -415,7 +415,7 @@ public partial class TimelinePage : UserControl, IPage
     private async Task LoadChangesAsync()
     {
         if (_job == null || _snap == null) return;
-        var res = await Busy(() => State.Api.ChangesAsync(_job.Id, _targetId, _snap.Id));
+        var res = await RunBusy(() => State.Api.ChangesAsync(_job.Id, _targetId, _snap.Id));
         if (res == null) return;
         ChAdded.Text = $"+ {res.Count(c => c.Kind == ChangeKind.Added)} přidáno";
         ChModified.Text = $"~ {res.Count(c => c.Kind == ChangeKind.Modified)} změněno";
@@ -455,7 +455,7 @@ public partial class TimelinePage : UserControl, IPage
         if (_job.Mode == BackupMode.Mirror) { HistoryInfo.Text = "Zrcadlo uchovává jen poslední verzi každého souboru."; return; }
         HistoryInfo.Text = "Hledám všechny verze… (u velkých záloh to chvíli trvá)";
         VersionList.ItemsSource = null;
-        var res = await Busy(() => State.Api.HistoryAsync(_job.Id, _targetId, path));
+        var res = await RunBusy(() => State.Api.HistoryAsync(_job.Id, _targetId, path));
         if (res == null) { HistoryInfo.Text = ""; return; }
         var changed = res.Count(v => v.Changed);
         HistoryInfo.Text = res.Count == 0 ? $"„{path}“ v žádné verzi není."
