@@ -58,7 +58,7 @@ public sealed class DemoServiceApi : IServiceApi
         var n = _now;
         _status = new StatusInfo
         {
-            Version = "0.2.0",
+            Version = "2.0.0",
             ServiceStartedUtc = n.AddDays(-2).AddHours(-3),
             TargetsOnline = new() { [nas.Id] = true, [usb.Id] = true, [s3.Id] = true, [gd.Id] = false, [vps.Id] = true },
             Jobs =

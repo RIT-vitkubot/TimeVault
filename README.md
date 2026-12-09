@@ -1,6 +1,6 @@
 # TimeVault 🕘🔒
 
-Zálohovací aplikace pro Windows. Běží jako **služba na pozadí** (i když nikdo není přihlášený), má **ikonu v liště** s upozorněními a zálohuje vybrané složky na **síťový disk** (SMB/NAS, např. `\\srac\zalohy`) podle plánu a podmínek, které si nastavíš.
+Zálohovací aplikace pro Windows. Běží jako **služba na pozadí** (i když nikdo není přihlášený), má **ikonu v liště** s rychlým přehledem a zálohuje vybrané složky na **síťový disk (SMB/NAS), USB disk, SFTP, S3 (AWS, Backblaze B2, R2, MinIO), WebDAV (Nextcloud) nebo do cloudu přes rclone (Google Drive, OneDrive, Dropbox…)** – i na víc cílů najednou – podle plánu a podmínek, které si nastavíš.
 
 U každé složky si vybereš režim:
 
@@ -62,6 +62,18 @@ dotnet build                               # Service + Tray se dají přeložit 
 ```
 
 Build instalátoru dělá GitHub Actions (`.github/workflows/build.yml`) na `windows-latest`; tag `v*` vytvoří Release.
+
+## Novinky ve verzi 2
+
+- Moderní Fluent rozhraní (světlý/tmavý režim), přehled s grafem aktivity a místem na cílech, historie běhů.
+- Panel nad ikonou v liště: stav všech záloh, průběh a rychlost, místo na cílech, Zálohovat vše / Pozastavit.
+- Cíle: SMB, USB disk (pozná se podle ID, ne písmene), SFTP, S3, WebDAV, rclone (70+ cloudů); omezení rychlosti; víc cílů pro jednu zálohu (pravidlo 3-2-1).
+- Šifrování AES-256-GCM heslem (i názvy souborů), změna hesla.
+- Stínové kopie (VSS) – zálohují se i otevřené/zamčené soubory.
+- Pravidelná kontrola integrity záloh, chytré uchovávání (posledních N + denní/týdenní/měsíční/roční), popisky záloh.
+- Zrcadlo s archivem smazaných souborů, spuštění po připojení USB disku, nezálohovat na mobilních datech, příkazy před/po záloze.
+- Průzkumník: pravý klik → „TimeVault – historie verzí“. Export/import nastavení, kontrola aktualizací.
+- Žádná vyskakovací upozornění – vše v panelu a v okně.
 
 ## Plány / nápady
 
