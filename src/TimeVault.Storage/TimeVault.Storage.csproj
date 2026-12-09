@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>TimeVault.Storage</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+    <PackageReference Include="AWSSDK.S3" Version="4.0.104.12" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TimeVault.Storage.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TimeVault.Core\TimeVault.Core.csproj" />
+  </ItemGroup>
+</Project>
