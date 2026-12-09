@@ -68,12 +68,12 @@
                                     </TextBlock>
 
                                     <!-- status (idle) -->
-                                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0" Visibility="{Binding IdleVisibility}">
-                                        <ui:SymbolIcon Style="{StaticResource TvStatusIcon}" Tag="{Binding Status}" FontSize="16" />
+                                    <DockPanel Margin="0,10,0,0" Visibility="{Binding IdleVisibility}">
+                                        <ui:SymbolIcon DockPanel.Dock="Left" Style="{StaticResource TvStatusIcon}" Tag="{Binding Status}" FontSize="16" VerticalAlignment="Top" Margin="0,1,0,0" />
                                         <TextBlock Margin="8,0,0,0" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap">
                                             <Run Text="{Binding StatusText, Mode=OneWay}" /><Run Text="  ·  " Foreground="{DynamicResource TextFillColorTertiaryBrush}" /><Run Text="{Binding LastText, Mode=OneWay}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" /><Run Text="  ·  " Foreground="{DynamicResource TextFillColorTertiaryBrush}" /><Run Text="{Binding NextText, Mode=OneWay}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                         </TextBlock>
-                                    </StackPanel>
+                                    </DockPanel>
                                     <TextBlock Text="{Binding WaitingText}" Visibility="{Binding WaitingVisibility}" Style="{StaticResource TvCaption}" Margin="24,4,0,0" />
 
                                     <!-- progress (running) -->
