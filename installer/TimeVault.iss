@@ -64,19 +64,45 @@ Filename: "{sys}\sc.exe"; Parameters: "start TimeVault"; Flags: runhidden waitun
 Filename: "{app}\TimeVault.exe"; Parameters: "--show"; Description: "Otevřít TimeVault"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "{cmd}"; Parameters: "/c taskkill /im TimeVault.exe /f"; Flags: runhidden; RunOnceId: "KillTray"
-Filename: "{sys}\sc.exe"; Parameters: "stop TimeVault"; Flags: runhidden waituntilterminated; RunOnceId: "StopSvc"
-Filename: "{cmd}"; Parameters: "/c ping -n 4 127.0.0.1 >nul"; Flags: runhidden; RunOnceId: "Wait"
 Filename: "{sys}\sc.exe"; Parameters: "delete TimeVault"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteSvc"
 
 [Code]
-// Stop the running service + tray before files are replaced (upgrade).
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// Stops the service (and WAITS until it is really stopped – "sc stop" only asks) and kills every process
+// running from the install folder (tray of any user, service, rclone helper), so no file stays locked.
+procedure StopTimeVault();
 var
+  Script, Path: String;
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{cmd}'), '/c taskkill /im TimeVault.exe /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\sc.exe'), 'stop TimeVault', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(3000);
+  Path := ExpandConstant('{tmp}\timevault-stop.ps1');
+  Script :=
+    '$ErrorActionPreference = "SilentlyContinue"' + #13#10 +
+    '$app = "' + ExpandConstant('{app}') + '"' + #13#10 +
+    'if (Get-Service TimeVault) {' + #13#10 +
+    '  Stop-Service TimeVault -Force -NoWait' + #13#10 +
+    '  $deadline = (Get-Date).AddSeconds(60)' + #13#10 +
+    '  while ((Get-Service TimeVault).Status -ne "Stopped" -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }' + #13#10 +
+    '}' + #13#10 +
+    'for ($i = 0; $i -lt 20; $i++) {' + #13#10 +
+    '  $p = Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($app, [StringComparison]::OrdinalIgnoreCase) }' + #13#10 +
+    '  if (-not $p) { break }' + #13#10 +
+    '  $p | Stop-Process -Force' + #13#10 +
+    '  Start-Sleep -Milliseconds 500' + #13#10 +
+    '}';
+  SaveStringToFile(Path, Script, False);
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + Path + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  DeleteFile(Path);
+end;
+
+// Upgrade: free all files before they are replaced.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopTimeVault();
   Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then StopTimeVault();
 end;

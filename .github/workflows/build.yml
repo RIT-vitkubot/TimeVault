@@ -82,6 +82,35 @@ jobs:
           & $iscc /DAppVersion=${{ steps.ver.outputs.version }} /DPublishDir=..\publish installer\TimeVault.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Installer test (install, upgrade while service + tray run, uninstall)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/*.exe | Select-Object -First 1).FullName
+          $app = "$env:ProgramFiles\TimeVault"
+          function Install($log) {
+            $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "setup exit code $($p.ExitCode)" }
+          }
+          Install "$env:RUNNER_TEMP\install1.log"
+          Start-Sleep 5
+          if ((Get-Service TimeVault).Status -ne "Running") { throw "service not running after install" }
+          Write-Host "Installed, service running"
+
+          # the situation from the field: service busy + tray open while upgrading
+          $tray = Start-Process "$app\TimeVault.exe" -PassThru
+          Start-Sleep 5
+          Install "$env:RUNNER_TEMP\install2.log"
+          Start-Sleep 5
+          if ((Get-Service TimeVault).Status -ne "Running") { throw "service not running after upgrade" }
+          if (Select-String -Path "$env:RUNNER_TEMP\install2.log" -Pattern "DeleteFile failed|Access is denied|code 5") { Get-Content "$env:RUNNER_TEMP\install2.log" -Tail 60; throw "locked files during upgrade" }
+          Write-Host "Upgrade over running service + tray OK"
+
+          $un = Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          Start-Sleep 3
+          if (Get-Service TimeVault -ErrorAction SilentlyContinue) { throw "service still registered after uninstall" }
+          if (Test-Path "$app\TimeVault.Service.exe") { throw "files left after uninstall" }
+          Write-Host "Uninstall OK"
+
       - uses: actions/upload-artifact@v4
         with:
           name: TimeVault-${{ steps.ver.outputs.version }}
