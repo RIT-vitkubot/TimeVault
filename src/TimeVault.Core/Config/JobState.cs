@@ -16,6 +16,8 @@ public sealed class TargetRunState
     public long StoredBytes { get; set; }
     public int SnapshotCount { get; set; }
     public long? TargetFreeBytes { get; set; }
+    /// <summary>Address used for the last run when it was not the main one (fallback), otherwise null.</summary>
+    public string? LastAddressUsed { get; set; }
     public long? TargetTotalBytes { get; set; }
     public DateTime? LastVerifyUtc { get; set; }
     public RunResult LastVerifyResult { get; set; }

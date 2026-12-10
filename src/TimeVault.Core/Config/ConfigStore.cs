@@ -97,6 +97,7 @@ public sealed class ConfigStore
             t.NewPassword = null;
             t.NewPrivateKey = null;
             t.Path ??= "";
+            t.AlternateAddresses = (t.AlternateAddresses ?? new()).Select(a => a?.Trim() ?? "").Where(a => a.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (t.BandwidthLimitKBps < 0) t.BandwidthLimitKBps = 0;
         }
         foreach (var j in c.Jobs)

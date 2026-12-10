@@ -59,6 +59,7 @@ public partial class TargetEditorPage : UserControl
         NameBox.Text = t.Name;
         _nameTouched = !_isNew;
         LimitBox.Value = t.BandwidthLimitKBps;
+        AltBox.Text = string.Join(Environment.NewLine, t.AlternateAddresses ?? new());
 
         const string keep = "uloženo – vyplň jen pro změnu";
         void Secret(PasswordBox box, SettingRow row, bool has)
@@ -140,6 +141,14 @@ public partial class TargetEditorPage : UserControl
         S3Panel.Visibility = Vis.Of(k == TargetKind.S3);
         WebDavPanel.Visibility = Vis.Of(k == TargetKind.WebDav);
         RclonePanel.Visibility = Vis.Of(k == TargetKind.Rclone);
+        AltRow.Visibility = Vis.Of(k is TargetKind.Folder or TargetKind.Sftp or TargetKind.WebDav or TargetKind.S3);
+        AltBox.PlaceholderText = k switch
+        {
+            TargetKind.Sftp => "10.8.0.2\nmuj-server.duckdns.org:2222",
+            TargetKind.WebDav => "https://10.8.0.2/remote.php/dav/files/vitek",
+            TargetKind.S3 => "http://10.8.0.2:9000",
+            _ => @"\\10.8.0.2\nas\zalohy",
+        };
 
         var key = (SftpAuthBox.SelectedItem as ComboBoxItem)?.Tag as string == "key";
         SftpKeyRow.Visibility = Vis.Of(key);
@@ -523,6 +532,16 @@ public partial class TargetEditorPage : UserControl
                 t.Path = RcPathBox.Text.Trim().Trim('/');
                 if (string.IsNullOrEmpty(t.RcloneRemote)) return RcNew.IsChecked == true ? "Nejdřív se přihlas ke cloudovému účtu (tlačítko Přihlásit se v prohlížeči)." : "Vyber připojený účet.";
                 break;
+        }
+        t.AlternateAddresses = t.SupportsAlternates
+            ? AltBox.Text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            : new();
+        foreach (var a in t.AlternateAddresses)
+        {
+            if (t.Kind == TargetKind.Folder && !a.StartsWith(@"\\") && !Regex.IsMatch(a, @"^[A-Za-z]:\\"))
+                return $"Záložní adresa „{a}“ musí být úplná cesta, např. \\\\10.8.0.2\\nas\\zalohy.";
+            if (t.Kind == TargetKind.WebDav && !(Uri.TryCreate(a, UriKind.Absolute, out var au) && au.Scheme is "http" or "https"))
+                return $"Záložní adresa „{a}“ musí začínat https://";
         }
         if (!string.IsNullOrEmpty(pass)) t.NewPassword = pass;
         if (kindChanged && t.NewPassword == null && t.Kind != TargetKind.Sftp) t.ProtectedPassword = null;

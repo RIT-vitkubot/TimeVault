@@ -192,7 +192,7 @@ public sealed class VaultEngine : IDisposable
         foreach (var t in cfg.Targets)
         {
             bool? ok;
-            try { ok = _connector.QuickCheck(t); } catch { ok = false; }
+            ok = QuickCheckAny(t);
             if (ok is bool b) lock (_gate) _targetsOnline[t.Id] = b;
         }
         lock (_gate) foreach (var id in _targetsOnline.Keys.Where(id => cfg.FindTarget(id) == null).ToList()) _targetsOnline.Remove(id);
@@ -303,9 +303,64 @@ public sealed class VaultEngine : IDisposable
     private string? RepoPassword(BackupJob job) =>
         job.Encryption.Enabled && job.Encryption.HasPassword ? _secrets.Unprotect(job.Encryption.ProtectedPassword!) : null;
 
-    private IBackupStorage OpenTargetStorage(BackupTarget target, BackupJob job)
+    private bool? QuickCheck(BackupTarget t)
     {
-        var storage = _connector.Open(target);
+        try { return _connector.QuickCheck(t); } catch { return false; }
+    }
+
+    /// <summary>Reachable through the main address or any alternate one.</summary>
+    private bool? QuickCheckAny(BackupTarget t)
+    {
+        bool? result = false;
+        for (int i = 0; i <= (t.SupportsAlternates ? t.AlternateAddresses.Count : 0); i++)
+        {
+            var r = QuickCheck(t.WithAddress(i));
+            if (r == true) return true;
+            if (r == null) result = null;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Opens the target through its main address, falling back to the alternate addresses in order.
+    /// <paramref name="usedAddress"/> is the alternate that worked, or null when the main address was used.
+    /// </summary>
+    private IBackupStorage OpenWithFallback(BackupTarget target, out string? usedAddress)
+    {
+        usedAddress = null;
+        int count = target.SupportsAlternates ? target.AlternateAddresses.Count + 1 : 1;
+        if (count == 1) return _connector.Open(target);
+
+        var errors = new List<string>();
+        var addresses = target.AllAddresses().ToList();
+        for (int i = 0; i < count; i++)
+        {
+            var variant = target.WithAddress(i);
+            if (QuickCheck(variant) == false)
+            {
+                errors.Add($"{addresses[i]}: neodpovídá");
+                continue;
+            }
+            try
+            {
+                var storage = _connector.Open(variant);
+                if (i > 0)
+                {
+                    usedAddress = addresses[i];
+                    _log($"  {target.Name}: hlavní adresa nedostupná, používám záložní {addresses[i]}");
+                }
+                return storage;
+            }
+            catch (TargetUnavailableException ex) { errors.Add($"{addresses[i]}: {ex.Message}"); }
+        }
+        throw new TargetUnavailableException("Žádná adresa cíle není dostupná – " + string.Join("; ", errors));
+    }
+
+    private IBackupStorage OpenTargetStorage(BackupTarget target, BackupJob job) => OpenTargetStorage(target, job, out _);
+
+    private IBackupStorage OpenTargetStorage(BackupTarget target, BackupJob job, out string? usedAddress)
+    {
+        var storage = OpenWithFallback(target, out usedAddress);
         if (target.BandwidthLimitKBps > 0) storage = new ThrottledStorage(storage, target.BandwidthLimitKBps);
         return storage;
     }
@@ -360,7 +415,8 @@ public sealed class VaultEngine : IDisposable
                 SetLive(0, prefix + "Připojuji cíl…");
 
                 IBackupStorage storage;
-                try { storage = OpenTargetStorage(target, job); }
+                string? usedAddress;
+                try { storage = OpenTargetStorage(target, job, out usedAddress); lock (_gate) ts.LastAddressUsed = usedAddress; }
                 catch (TargetUnavailableException ex)
                 {
                     lock (_gate) { ts.LastResult = RunResult.Failed; ts.LastMessage = "Nedostupný: " + ex.Message; _targetsOnline[target.Id] = false; }
@@ -639,6 +695,25 @@ public sealed class VaultEngine : IDisposable
         var copy = Json.Clone(t);
         copy.NewPassword = t.NewPassword; copy.NewPrivateKey = t.NewPrivateKey;
         ApplySecrets(copy, existing);
+        if (copy.SupportsAlternates && copy.AlternateAddresses.Count > 0)
+        {
+            var addresses = copy.AllAddresses().ToList();
+            var lines = new List<string>();
+            int ok = 0;
+            for (int i = 0; i < addresses.Count; i++)
+            {
+                var label = i == 0 ? "Hlavní adresa" : $"Záložní adresa {i}";
+                try { lines.Add($"✔ {label} ({addresses[i]}): {TestOne(copy.WithAddress(i), existing, t.Id)}"); ok++; }
+                catch (Exception ex) { lines.Add($"✘ {label} ({addresses[i]}): {ex.Message}"); }
+            }
+            if (ok == 0) throw new TargetUnavailableException(string.Join("\n", lines));
+            return string.Join("\n", lines);
+        }
+        return TestOne(copy, existing, t.Id);
+    }
+
+    private string TestOne(BackupTarget copy, BackupTarget? existing, string targetId)
+    {
         using var storage = _connector.Open(copy);
         var probe = $".timevault-test-{Guid.NewGuid():N}"[..24];
         storage.WriteAllBytes(probe, "ok"u8.ToArray());
@@ -650,7 +725,7 @@ public sealed class VaultEngine : IDisposable
         if (existing != null && copy.HostKeyFingerprint != null && existing.HostKeyFingerprint == null)
         {
             var cfg = _config.Snapshot();
-            var target = cfg.FindTarget(t.Id);
+            var target = cfg.FindTarget(targetId);
             if (target != null) { target.HostKeyFingerprint = copy.HostKeyFingerprint; _config.Save(cfg); }
         }
         return $"Připojení funguje – zápis i čtení na {storage.Location} je OK."

@@ -288,6 +288,15 @@
                 </StackPanel>
 
                 <!-- ================= ostatní ================= -->
+                <!-- ================= Alternate addresses (Folder / SFTP / WebDAV / S3) ================= -->
+                <c:SettingRow x:Name="AltRow" Header="Záložní adresy" Icon="Link24"
+                              Description="Když hlavní adresa nejde, zkusí se tyhle (po řadě). Hodí se třeba pro NAS přes WireGuard, když nejsi doma. Jedna adresa na řádek.">
+                    <c:SettingRow.Bottom>
+                        <ui:TextBox x:Name="AltBox" Margin="38,0,0,0" Height="76" AcceptsReturn="True" TextWrapping="NoWrap"
+                                    VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="13" />
+                    </c:SettingRow.Bottom>
+                </c:SettingRow>
+
                 <TextBlock Text="Rychlost a test" Style="{StaticResource TvSectionHeader}" />
                 <c:SettingRow Header="Omezit rychlost odesílání" Icon="TopSpeed24" Description="V KB/s, 0 = bez omezení. Hodí se, když záloha přes internet zahlcuje linku.">
                     <StackPanel Orientation="Horizontal">

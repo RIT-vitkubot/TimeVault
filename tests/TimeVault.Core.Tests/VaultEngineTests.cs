@@ -1,3 +1,4 @@
+using TimeVault.Core.Storage;
 using TimeVault.Core.Config;
 using TimeVault.Core.Engine;
 using TimeVault.Core.Ipc;
@@ -272,5 +273,76 @@ public class VaultEngineTests
             await Assert.ThrowsAsync<IpcException>(() => client.CallAsync("bogus"));
         }
         finally { cts.Cancel(); try { await run; } catch { } }
+    }
+
+    private sealed class PathConnector : ITargetConnector
+    {
+        public HashSet<string> Down { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public IBackupStorage Open(BackupTarget t)
+        {
+            if (Down.Contains(t.Path)) throw new TargetUnavailableException("nedostupné");
+            return new TimeVault.Core.Storage.FileSystemStorage(t.Path);
+        }
+        public bool? QuickCheck(BackupTarget t) => !Down.Contains(t.Path);
+    }
+
+    [Fact]
+    public void AlternateAddress_IsUsed_WhenMainIsDown()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src");
+        Files.Write(src, "a.txt", "data");
+        var main = Path.Combine(t.Path, "lan");
+        var wg = Path.Combine(t.Path, "wg");
+        var store = new ConfigStore(Path.Combine(t.Path, "config.json"));
+        var cfg = new AppConfig();
+        cfg.Targets.Add(new BackupTarget { Name = "SRAC", Path = main, AlternateAddresses = { wg, "  ", wg } });
+        cfg.Jobs.Add(new BackupJob { Name = "Docs", SourcePath = src, TargetIds = { cfg.Targets[0].Id }, Mode = BackupMode.Timeline, Schedule = { Kind = ScheduleKind.Manual }, VerifyEveryDays = 0 });
+        store.Save(cfg);
+        Assert.Equal(new[] { wg }, store.Snapshot().Targets[0].AlternateAddresses); // normalized
+
+        var conn = new PathConnector();
+        var engine = new VaultEngine(store, Path.Combine(t.Path, "state.json"), conn, new FakeProbe(), new PlainSecrets(), commands: new FakeCommands());
+        var jobId = store.Snapshot().Jobs[0].Id;
+
+        // home: main address
+        engine.RunNow(jobId); engine.WaitForIdle(TimeSpan.FromSeconds(30));
+        Assert.Equal(RunResult.Success, engine.GetStatus().Jobs[0].LastResult);
+        Assert.Null(engine.GetStatus().Jobs[0].Targets[0].LastAddressUsed);
+        Assert.True(Directory.Exists(Path.Combine(main, "Docs", "snapshots")));
+
+        // away: main down → WireGuard address
+        conn.Down.Add(main);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "zmena");
+        engine.RunNow(jobId); engine.WaitForIdle(TimeSpan.FromSeconds(30));
+        var st = engine.GetStatus().Jobs[0];
+        Assert.Equal(RunResult.Success, st.LastResult);
+        Assert.Equal(wg, st.Targets[0].LastAddressUsed);
+        Assert.True(Directory.Exists(Path.Combine(wg, "Docs", "snapshots")));
+
+        // connection test reports every address
+        var msg = engine.TestTarget(store.Snapshot().Targets[0]);
+        Assert.Contains("✘ Hlavní adresa", msg);
+        Assert.Contains("✔ Záložní adresa 1", msg);
+
+        // everything down → unreachable, message lists both
+        conn.Down.Add(wg);
+        engine.RunNow(jobId); engine.WaitForIdle(TimeSpan.FromSeconds(30));
+        st = engine.GetStatus().Jobs[0];
+        Assert.Equal(RunResult.Failed, st.LastResult);
+        Assert.Contains("Žádná adresa", st.LastMessage);
+        Assert.Throws<TargetUnavailableException>(() => engine.TestTarget(store.Snapshot().Targets[0]));
+    }
+
+    [Theory]
+    [InlineData("10.8.0.2", "10.8.0.2", 22)]
+    [InlineData("vps.cz:2222", "vps.cz", 2222)]
+    public void Sftp_AlternateHost_ParsesPort(string alt, string host, int port)
+    {
+        var t = new BackupTarget { Kind = TargetKind.Sftp, Host = "lan", Port = 22, AlternateAddresses = { alt } };
+        var v = t.WithAddress(1);
+        Assert.Equal(host, v.Host);
+        Assert.Equal(port, v.Port);
+        Assert.Equal("lan", t.WithAddress(0).Host);
     }
 }

@@ -17,7 +17,7 @@ public sealed class DemoServiceApi : IServiceApi
 
     public DemoServiceApi()
     {
-        var nas = new BackupTarget { Id = "t-nas", Name = "NAS Synology", Kind = TargetKind.Folder, Path = @"\\NAS\zalohy", UserName = "vitek", ProtectedPassword = "***" };
+        var nas = new BackupTarget { Id = "t-nas", Name = "NAS Synology", Kind = TargetKind.Folder, Path = @"\\NAS\zalohy", UserName = "vitek", ProtectedPassword = "***", AlternateAddresses = { @"\\10.8.0.2\zalohy" } };
         var usb = new BackupTarget { Id = "t-usb", Name = "USB disk WD Passport", Kind = TargetKind.ExternalDrive, Path = "TimeVault", VolumeId = @"\\?\Volume{6f1c2a10-8d1e-4b51-9a7e-1c2d3e4f5a6b}\", VolumeLabel = "WD Passport" };
         var s3 = new BackupTarget { Id = "t-b2", Name = "Backblaze B2", Kind = TargetKind.S3, Endpoint = "s3.eu-central-003.backblazeb2.com", Region = "eu-central-003", Bucket = "vitek-zalohy", Path = "timevault", UserName = "003a9f0c1e2d", ProtectedPassword = "***", BandwidthLimitKBps = 4096 };
         var gd = new BackupTarget { Id = "t-gd", Name = "Google Disk", Kind = TargetKind.Rclone, RcloneRemote = "gdrive", Path = "Zálohy/TimeVault" };
@@ -58,7 +58,7 @@ public sealed class DemoServiceApi : IServiceApi
         var n = _now;
         _status = new StatusInfo
         {
-            Version = "2.0.0",
+            Version = "2.1.0",
             ServiceStartedUtc = n.AddDays(-2).AddHours(-3),
             TargetsOnline = new() { [nas.Id] = true, [usb.Id] = true, [s3.Id] = true, [gd.Id] = false, [vps.Id] = true },
             Jobs =

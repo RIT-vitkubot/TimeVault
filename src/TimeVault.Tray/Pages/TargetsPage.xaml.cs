@@ -60,6 +60,9 @@ public sealed class TargetCardVM : Observable
             false => (t.Kind == TargetKind.ExternalDrive ? "Nepřipojen" : "Nedostupný", Brushes2.Res("SystemFillColorCriticalBrush")),
             _ => ("Stav neznámý", Brushes2.Res("TextFillColorTertiaryBrush")),
         };
+        var viaAlt = app.Status?.Jobs.SelectMany(j => j.Targets).Where(x => x.TargetId == t.Id && x.LastSuccessUtc != null)
+            .OrderByDescending(x => x.LastSuccessUtc).FirstOrDefault()?.LastAddressUsed;
+        if (online == true && viaAlt != null) OnlineText = "Dostupný přes záložní adresu";
         LimitText = t.BandwidthLimitKBps > 0 ? $"max. {Fmt.Bytes(t.BandwidthLimitKBps * 1024L)}/s" : "";
         var used = app.TargetUsed(t.Id);
         var (free, total) = app.TargetSpace(t.Id);
@@ -81,8 +84,12 @@ public sealed class TargetCardVM : Observable
     /// <summary>Like BackupTarget.Describe(), but hides user names and shows the drive label nicely.</summary>
     public static string Describe(BackupTarget t)
     {
-        try { return t.Describe(); }
-        catch { return t.Path; }
+        string d;
+        try { d = t.Describe(); }
+        catch { d = t.Path; }
+        if (t.SupportsAlternates && t.AlternateAddresses.Count > 0)
+            d += t.AlternateAddresses.Count == 1 ? $"  ·  záložní: {t.AlternateAddresses[0]}" : $"  ·  +{t.AlternateAddresses.Count} záložní adresy";
+        return d;
     }
 }
 

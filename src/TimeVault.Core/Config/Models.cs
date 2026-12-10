@@ -119,6 +119,44 @@ public sealed class BackupTarget
     /// <summary>Upload limit in KB/s (0 = unlimited).</summary>
     public int BandwidthLimitKBps { get; set; } = 0;
 
+    /// <summary>
+    /// Backup addresses of the same storage, tried in order when the main one is unreachable
+    /// (e.g. the NAS over WireGuard when away from home). Folder: full path (\\10.8.0.2\share\dir);
+    /// SFTP: host or host:port; WebDAV: URL; S3: endpoint.
+    /// </summary>
+    public List<string> AlternateAddresses { get; set; } = new();
+
+    /// <summary>Copy of this target pointing at address <paramref name="index"/> (0 = main, 1.. = alternates).</summary>
+    public BackupTarget WithAddress(int index)
+    {
+        var c = (BackupTarget)MemberwiseClone();
+        c.AlternateAddresses = new();
+        if (index == 0) return c;
+        var a = AlternateAddresses[index - 1].Trim();
+        switch (Kind)
+        {
+            case TargetKind.Folder: c.Path = a; break;
+            case TargetKind.WebDav: c.Url = a; break;
+            case TargetKind.S3: c.Endpoint = a; break;
+            case TargetKind.Sftp:
+                var colon = a.LastIndexOf(':');
+                if (colon > 0 && !a.Contains(']') && int.TryParse(a[(colon + 1)..], out var port) && a.Count(ch => ch == ':') == 1)
+                { c.Host = a[..colon]; c.Port = port; }
+                else c.Host = a.Trim('[', ']');
+                break;
+        }
+        return c;
+    }
+
+    [JsonIgnore] public bool SupportsAlternates => Kind is TargetKind.Folder or TargetKind.Sftp or TargetKind.WebDav or TargetKind.S3;
+
+    /// <summary>Main address + alternates, as human readable strings.</summary>
+    public IEnumerable<string> AllAddresses()
+    {
+        yield return Kind switch { TargetKind.Sftp => Host ?? "", TargetKind.WebDav => Url ?? "", TargetKind.S3 => Endpoint ?? "AWS", _ => Path };
+        if (SupportsAlternates) foreach (var a in AlternateAddresses) yield return a;
+    }
+
     [JsonIgnore] public bool HasPassword => !string.IsNullOrEmpty(ProtectedPassword);
     [JsonIgnore] public bool HasPrivateKey => !string.IsNullOrEmpty(ProtectedPrivateKey);
     [JsonIgnore] public bool IsNetwork => Kind is not (TargetKind.ExternalDrive) && !(Kind == TargetKind.Folder && !Path.StartsWith(@"\\"));
