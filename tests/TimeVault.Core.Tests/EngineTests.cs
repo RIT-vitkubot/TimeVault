@@ -527,3 +527,136 @@ public class ConfigMigrationTests
         Assert.Equal(2, cfg.Version);
     }
 }
+
+public class LocalCacheTests
+{
+    /// <summary>Counts full listings of the target.</summary>
+    private sealed class CountingStorage(IBackupStorage inner) : IBackupStorage
+    {
+        public int FullLists;
+        public string Location => inner.Location;
+        public bool SupportsModifiedTime => inner.SupportsModifiedTime;
+        public bool Exists(string p) => inner.Exists(p);
+        public Stream OpenRead(string p) => inner.OpenRead(p);
+        public void Write(string p, Stream d, CancellationToken ct = default) => inner.Write(p, d, ct);
+        public void Delete(string p) => inner.Delete(p);
+        public IEnumerable<StorageItem> List(string prefix, bool recursive)
+        {
+            var n = StorageExtensions.Norm(prefix);
+            if (recursive && (n.Length == 0 || n.EndsWith("objects") || n == "M")) FullLists++;
+            return inner.List(prefix, recursive);
+        }
+        public void Move(string a, string b) => inner.Move(a, b);
+        public void SetModified(string p, DateTime u) => inner.SetModified(p, u);
+        public StorageSpace? GetSpace() => inner.GetSpace();
+        public IDisposable Lock(string p) => inner.Lock(p);
+        public void Dispose() { }
+    }
+
+    private static BackupOutcome Run(BackupJob job, IBackupStorage s, string cache, DateTime now) =>
+        BackupEngine.Run(new BackupContext { Job = job, Storage = s.Sub(job.EffectiveSubfolder), CacheDir = cache, NowUtc = now });
+
+    [Theory]
+    [InlineData(BackupMode.Timeline, true)]
+    [InlineData(BackupMode.Timeline, false)]
+    [InlineData(BackupMode.Mirror, true)]
+    [InlineData(BackupMode.Mirror, false)]
+    public void SecondRun_UsesLocalRecord_AndStaysCorrect(BackupMode mode, bool fsTarget)
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src"); var cache = Path.Combine(t.Path, "cache");
+        Files.Write(src, "a.txt", "jedna");
+        Files.WriteBytes(src, "b.bin", Files.Random(600_000, 3));
+        var store = new CountingStorage(fsTarget ? new FileSystemStorage(t.Sub("nas")) : new MemoryStorage());
+        var job = new BackupJob { Name = "M", SourcePath = src, Mode = mode, MirrorDeleteMode = MirrorDeleteMode.Delete, Retention = { KeepLast = 2 } };
+        var now = new DateTime(2026, 12, 10, 10, 0, 0, DateTimeKind.Utc);
+
+        var o1 = Run(job, store, cache, now);
+        Assert.False(o1.UsedLocalCache);
+        int listsAfterFirst = store.FullLists;
+
+        Files.Write(src, "a.txt", "dva", now.AddMinutes(1));
+        File.Delete(Path.Combine(src, "b.bin"));
+        Files.Write(src, "c.txt", "tri");
+        var o2 = Run(job, store, cache, now.AddHours(1));
+        Assert.True(o2.UsedLocalCache);
+        Assert.Equal(listsAfterFirst, store.FullLists); // no full listing of the target
+        Assert.Equal(RunResult.Success, o2.Result);
+        Assert.Equal(1, o2.Stats.Added); Assert.Equal(1, o2.Stats.Modified); Assert.Equal(1, o2.Stats.Deleted);
+
+        var o3 = Run(job, store, cache, now.AddHours(2));
+        Assert.True(o3.UsedLocalCache);
+        Assert.Equal(RunResult.NoChanges, o3.Result);
+        Assert.True(o3.StoredBytesTotal > 0);
+
+        // after FullCheckEveryDays the target is listed again
+        var o4 = Run(job, store, cache, now.AddDays(8));
+        Assert.False(o4.UsedLocalCache);
+
+        // restore still correct
+        var dest = t.Sub("r");
+        if (mode == BackupMode.Timeline)
+        {
+            var repo = SnapshotRepository.Open(store.Sub("M"), null);
+            Timeline.Restore(repo, repo.LoadLatest()!, new RestoreRequest(), dest);
+        }
+        else Timeline.RestoreMirror(store.Sub("M"), new RestoreRequest(), dest);
+        Assert.Equal("dva", File.ReadAllText(Path.Combine(dest, "a.txt")));
+        Assert.Equal("tri", File.ReadAllText(Path.Combine(dest, "c.txt")));
+        Assert.False(File.Exists(Path.Combine(dest, "b.bin")));
+    }
+
+    [Fact]
+    public void ChangedTarget_TokenMismatch_ForcesFullCheck_AndDoesNotLoseData()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src"); var cache = Path.Combine(t.Path, "cache"); var nas = t.Sub("nas");
+        Files.WriteBytes(src, "big.bin", Files.Random(700_000, 4));
+        var job = new BackupJob { Name = "T", SourcePath = src, Mode = BackupMode.Timeline };
+        var store = new FileSystemStorage(nas);
+        Run(job, store, cache, DateTime.UtcNow);
+
+        // someone wipes the repository on the server (or another PC writes into it)
+        Directory.Delete(Path.Combine(nas, "T"), true);
+        Files.Write(src, "x.txt", "novy");
+        var o = Run(job, store, cache, DateTime.UtcNow.AddMinutes(5));
+        Assert.False(o.UsedLocalCache);
+        var repo = SnapshotRepository.Open(store.Sub("T"), null);
+        Assert.True(repo.Verify(100, null, default).Ok); // big.bin was uploaded again, nothing missing
+    }
+
+    [Fact]
+    public void InterruptedRun_DiscardsLocalRecord()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src"); var cache = Path.Combine(t.Path, "cache");
+        Files.Write(src, "a.txt", "x");
+        var job = new BackupJob { Name = "T", SourcePath = src, Mode = BackupMode.Mirror };
+        var store = new FileSystemStorage(t.Sub("nas"));
+        Run(job, store, cache, DateTime.UtcNow);
+        Assert.True(File.Exists(Path.Combine(cache, "mirror.json.gz")));
+        // cancel in the middle of copying a changed file
+        Files.WriteBytes(src, "a.txt", Files.Random(3_000_000, 7));
+        using var cts = new CancellationTokenSource();
+        var progress = new SyncProgress(p => { if (p.CurrentItem == "a.txt") cts.Cancel(); });
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            BackupEngine.Run(new BackupContext { Job = job, Storage = store.Sub("T"), CacheDir = cache, Cancel = cts.Token, Progress = progress }));
+        Assert.False(File.Exists(Path.Combine(cache, "mirror.json.gz")));
+        var o = Run(job, store, cache, DateTime.UtcNow);
+        Assert.False(o.UsedLocalCache);
+    }
+
+    [Fact]
+    public void ZeroDays_DisablesLocalRecord()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src"); var cache = Path.Combine(t.Path, "cache");
+        Files.Write(src, "a.txt", "x");
+        var job = new BackupJob { Name = "T", SourcePath = src, Mode = BackupMode.Timeline, FullCheckEveryDays = 0 };
+        var store = new FileSystemStorage(t.Sub("nas"));
+        Run(job, store, cache, DateTime.UtcNow);
+        Assert.False(Run(job, store, cache, DateTime.UtcNow.AddMinutes(1)).UsedLocalCache);
+    }
+}
+
+internal sealed class SyncProgress(Action<BackupProgress> a) : IProgress<BackupProgress> { public void Report(BackupProgress v) => a(v); }

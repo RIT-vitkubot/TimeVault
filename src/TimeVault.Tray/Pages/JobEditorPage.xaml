@@ -370,6 +370,14 @@
                         <TextBlock Text="%" VerticalAlignment="Center" Margin="10,0,0,0" Style="{StaticResource TvBody}" />
                     </StackPanel>
                 </c:SettingRow>
+                <c:SettingRow Header="Plná kontrola cíle" Icon="DatabaseSearch24"
+                              Description="Co už na cíli je, si služba pamatuje místně, takže záloha nemusí pokaždé procházet celý server. Jednou za čas ho ale projde celý. 0 = kontrolovat celý cíl při každé záloze (pomalejší).">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="každých" VerticalAlignment="Center" Margin="0,0,10,0" Style="{StaticResource TvBody}" />
+                        <ui:NumberBox x:Name="FullCheckDaysBox" Style="{StaticResource Num}" Width="130" />
+                        <TextBlock Text="dní" VerticalAlignment="Center" Margin="10,0,0,0" Style="{StaticResource TvBody}" />
+                    </StackPanel>
+                </c:SettingRow>
                 <c:SettingRow Header="Příkaz před zálohou" Icon="Code24"
                               Description="Spustí se přes cmd /c. Když skončí chybou (nenulový kód), záloha se nespustí.">
                     <ui:TextBox x:Name="PreBox" Width="400" FontFamily="Cascadia Mono, Consolas" PlaceholderText="např. C:\Skripty\export-db.cmd" />

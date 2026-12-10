@@ -138,6 +138,7 @@ public sealed class VaultEngine : IDisposable
     private readonly ISourceSnapshotProvider _snapshots;
     private readonly ICommandRunner _commands;
     private readonly HistoryStore _history;
+    private readonly string _cacheRoot;
     private readonly Action<string> _log;
     private readonly Func<DateTime> _utcNow;
 
@@ -168,6 +169,7 @@ public sealed class VaultEngine : IDisposable
         _config = config; _statePath = statePath; _connector = connector; _probe = probe; _secrets = secrets;
         _snapshots = snapshots ?? new NoSourceSnapshots();
         _commands = commands ?? new ShellCommandRunner();
+        _cacheRoot = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "cache");
         _history = new HistoryStore(historyPath ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "history.jsonl"));
         _log = log ?? (_ => { });
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
@@ -451,10 +453,12 @@ public sealed class VaultEngine : IDisposable
                             Tag = tag,
                             Cancel = ct,
                             NowUtc = _utcNow(),
+                            CacheDir = job.FullCheckEveryDays > 0 ? Path.Combine(_cacheRoot, Ids.SafeName($"{job.Id}-{target.Id}")) : null,
                             Progress = new SyncProgress(p => SetLive((ti + p.Fraction) / targets.Count, prefix + p.CurrentItem, p.BytesPerSecond)),
                         };
                         outcome = BackupEngine.Run(ctx);
                         result = outcome.Result; message = outcome.Message;
+                        _log($"  {prefix}obsah cíle: {(outcome.UsedLocalCache ? "z místního záznamu (rychle)" : "zkontrolován na cíli (plná kontrola)")}");
                         foreach (var w in outcome.Warnings.Take(50)) _log($"  ! {prefix}{w}");
                         InvalidateCache(job.Id);
                     }
@@ -569,6 +573,8 @@ public sealed class VaultEngine : IDisposable
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { result = RunResult.Failed; message = "Kontrola selhala: " + ex.Message; }
+        if (result == RunResult.Failed) // don't trust the local record of this target any more
+            try { Directory.Delete(Path.Combine(_cacheRoot, Ids.SafeName($"{job.Id}-{target.Id}")), true); } catch { }
         lock (_gate)
         {
             ts.LastVerifyUtc = _utcNow(); ts.LastVerifyResult = result; ts.LastVerifyMessage = message;
@@ -674,6 +680,17 @@ public sealed class VaultEngine : IDisposable
         }
         _config.Save(incoming);
         lock (_gate) _lastOnlineCheck = DateTime.MinValue;
+        // forget local records of deleted jobs / targets
+        try
+        {
+            if (Directory.Exists(_cacheRoot))
+            {
+                var keep = incoming.Jobs.SelectMany(j => j.TargetIds.Select(t => Ids.SafeName($"{j.Id}-{t}"))).ToHashSet();
+                foreach (var d in Directory.GetDirectories(_cacheRoot))
+                    if (!keep.Contains(Path.GetFileName(d))) Directory.Delete(d, true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         Tick();
     }
 

@@ -102,6 +102,7 @@ public partial class JobEditorPage : UserControl
 
         VssSwitch.IsChecked = j.UseShadowCopy;
         VerifyDaysBox.Value = j.VerifyEveryDays;
+        FullCheckDaysBox.Value = j.FullCheckEveryDays;
         VerifyPercentBox.Value = j.VerifyReadPercent;
         PreBox.Text = j.PreCommand ?? "";
         PostBox.Text = j.PostCommand ?? "";
@@ -230,6 +231,7 @@ public partial class JobEditorPage : UserControl
         j.MaxFileSizeMB = Num(MaxSizeBox);
         j.UseShadowCopy = VssSwitch.IsChecked == true;
         j.VerifyEveryDays = Num(VerifyDaysBox);
+        j.FullCheckEveryDays = Num(FullCheckDaysBox);
         j.VerifyReadPercent = Math.Clamp(Num(VerifyPercentBox), 0, 100);
         j.PreCommand = string.IsNullOrWhiteSpace(PreBox.Text) ? null : PreBox.Text.Trim();
         j.PostCommand = string.IsNullOrWhiteSpace(PostBox.Text) ? null : PostBox.Text.Trim();

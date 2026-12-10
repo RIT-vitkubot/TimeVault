@@ -210,10 +210,44 @@ public sealed class SnapshotRepository
         Storage.WriteAllBytes(ManifestPath(m.Id), Seal(ms.ToArray())); // the manifest appearing = snapshot committed
     }
 
+    /// <summary>Local folder caching snapshot records (they never change once written). Null = always read from the target.</summary>
+    public string? ManifestCacheDir { get; set; }
+
+    private string? LocalManifest(string id) => ManifestCacheDir == null ? null : Path.Combine(ManifestCacheDir, id + ".json.gz");
+
+    private byte[] ReadManifestBytes(string id)
+    {
+        var local = LocalManifest(id);
+        if (local != null && File.Exists(local))
+        {
+            try { return File.ReadAllBytes(local); } catch (IOException) { }
+        }
+        var raw = Storage.ReadAllBytes(ManifestPath(id));
+        if (local != null)
+        {
+            try { Directory.CreateDirectory(ManifestCacheDir!); File.WriteAllBytes(local + ".tmp", raw); File.Move(local + ".tmp", local, true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return raw;
+    }
+
+    /// <summary>Removes locally cached records of snapshots that no longer exist on the target.</summary>
+    public void CleanManifestCache()
+    {
+        if (ManifestCacheDir == null || !Directory.Exists(ManifestCacheDir)) return;
+        var ids = ListSnapshotIds().ToHashSet(StringComparer.Ordinal);
+        foreach (var f in Directory.GetFiles(ManifestCacheDir))
+        {
+            var name = Path.GetFileName(f);
+            if (!name.EndsWith(".json.gz", StringComparison.Ordinal) || !ids.Contains(name[..^".json.gz".Length]))
+                try { File.Delete(f); } catch { }
+        }
+    }
+
     public SnapshotManifest LoadSnapshot(string id)
     {
         byte[] data;
-        try { data = Unseal(Storage.ReadAllBytes(ManifestPath(id))); }
+        try { data = Unseal(ReadManifestBytes(id)); }
         catch (FileNotFoundException) { throw new FileNotFoundException($"Záloha {id} neexistuje."); }
         using var gz = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
         return JsonSerializer.Deserialize<SnapshotManifest>(gz, Json.Compact) ?? throw new InvalidDataException($"Záloha {id} je poškozená.");
@@ -255,7 +289,8 @@ public sealed class SnapshotRepository
     // ---------------- retention ----------------
 
     /// <summary>Applies retention and deletes chunks no longer referenced. Must be called under <see cref="Lock"/>.</summary>
-    public PruneResult Prune(RetentionPolicy policy, DateTime nowUtc, CancellationToken ct = default)
+    /// <param name="objects">Known chunk list (from the local record); updated in place. Null = list the target.</param>
+    public PruneResult Prune(RetentionPolicy policy, DateTime nowUtc, CancellationToken ct = default, Dictionary<string, long>? objects = null)
     {
         var result = new PruneResult();
         var ids = ListSnapshotIds();
@@ -268,11 +303,11 @@ public sealed class SnapshotRepository
         if (result.SnapshotsDeleted == 0) return result;
 
         var referenced = ReferencedChunks(ct);
-        foreach (var (id, size) in ListObjects())
+        foreach (var (id, size) in (objects ?? ListObjects()).ToList())
         {
             ct.ThrowIfCancellationRequested();
             if (referenced.Contains(id)) continue;
-            try { Storage.Delete(ObjectPath(id)); result.ObjectsDeleted++; result.BytesFreed += size; } catch { }
+            try { Storage.Delete(ObjectPath(id)); result.ObjectsDeleted++; result.BytesFreed += size; objects?.Remove(id); } catch { }
         }
         return result;
     }

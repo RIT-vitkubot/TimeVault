@@ -22,6 +22,8 @@ public sealed class BackupContext
     public IProgress<BackupProgress>? Progress { get; init; }
     public CancellationToken Cancel { get; init; }
     public DateTime NowUtc { get; init; } = DateTime.UtcNow;
+    /// <summary>Local folder with the record of this job's data on this target (null = always list the target).</summary>
+    public string? CacheDir { get; init; }
 
     public string Source => SourceRoot ?? Job.SourcePath;
 }
@@ -37,6 +39,8 @@ public sealed class BackupOutcome
     public long StoredBytesTotal { get; set; }
     public int SnapshotCount { get; set; }
     public StorageSpace? Space { get; set; }
+    /// <summary>How the target content was determined: true = from the local record (fast), false = listed on the target.</summary>
+    public bool UsedLocalCache { get; set; }
 }
 
 public static class BackupEngine
@@ -97,10 +101,31 @@ public static class BackupEngine
         var repo = SnapshotRepository.OpenOrCreate(ctx.Storage, job, ctx.RepoPassword);
         using var _ = repo.Lock();
 
+        var cache = ctx.CacheDir == null ? null : new LocalCache(ctx.CacheDir);
+        repo.ManifestCacheDir = cache?.ManifestDir;
+
         var scan = ScanSource(ctx, outcome);
         var previous = repo.LoadLatest();
         var prevByPath = previous?.Files.ToDictionary(f => f.Path, StringComparer.Ordinal) ?? new();
-        var known = repo.ListObjects().Keys.ToHashSet(StringComparer.Ordinal);
+
+        // What is on the target: local record when still valid, otherwise list the target (slow over network).
+        Dictionary<string, long> objects;
+        DateTime lastFullCheck;
+        var cached = cache?.Load<TimelineCacheRecord>("timeline");
+        if (cached != null && LocalCache.IsUsable(cached.Token, LocalCache.ReadToken(repo.Storage, LocalCache.TokenFile), cached.LastFullCheckUtc, job, ctx.NowUtc))
+        {
+            objects = new Dictionary<string, long>(cached.Objects, StringComparer.Ordinal);
+            lastFullCheck = cached.LastFullCheckUtc;
+            outcome.UsedLocalCache = true;
+        }
+        else
+        {
+            ctx.Progress?.Report(new BackupProgress(0, "Kontroluji, co už je na cíli…"));
+            objects = repo.ListObjects();
+            lastFullCheck = ctx.NowUtc;
+        }
+        cache?.Invalidate("timeline"); // re-written only when this run finishes cleanly
+        var known = objects.Keys.ToHashSet(StringComparer.Ordinal);
 
         var manifest = new SnapshotManifest
         {
@@ -141,6 +166,7 @@ public static class BackupEngine
                     {
                         long written = repo.PutObject(id, chunk.Span, ct);
                         known.Add(id);
+                        objects[id] = written;
                         stats.StoredBytes += written;
                         stats.NewChunks++;
                         meter.Transferred(written);
@@ -187,7 +213,7 @@ public static class BackupEngine
             outcome.Stats = stats;
             outcome.Result = outcome.Warnings.Count > 0 ? RunResult.Warning : RunResult.NoChanges;
             outcome.Message = "Beze změn – nová záloha nebyla potřeba." + WarnSuffix(outcome);
-            FillTotals(repo, outcome);
+            FinishTimeline(repo, cache, objects, lastFullCheck, outcome);
             return outcome;
         }
 
@@ -198,26 +224,33 @@ public static class BackupEngine
         outcome.SnapshotId = manifest.Id;
 
         ctx.Progress?.Report(new BackupProgress(1, "Mažu staré zálohy…"));
-        var prune = repo.Prune(job.Retention, ctx.NowUtc, ct);
+        var prune = repo.Prune(job.Retention, ctx.NowUtc, ct, objects);
 
         outcome.Stats = stats;
         outcome.Result = outcome.Warnings.Count > 0 ? RunResult.Warning : RunResult.Success;
         outcome.Message = $"Záloha {manifest.Id}: +{stats.Added} ~{stats.Modified} −{stats.Deleted}, zapsáno {Format.Bytes(stats.StoredBytes)}"
                           + (prune.SnapshotsDeleted > 0 ? $", smazáno {prune.SnapshotsDeleted} starých záloh ({Format.Bytes(prune.BytesFreed)})" : "")
                           + WarnSuffix(outcome);
-        FillTotals(repo, outcome);
+        FinishTimeline(repo, cache, objects, lastFullCheck, outcome);
         return outcome;
     }
 
-    private static void FillTotals(SnapshotRepository repo, BackupOutcome o)
+    private static void FinishTimeline(SnapshotRepository repo, LocalCache? cache, Dictionary<string, long> objects, DateTime lastFullCheck, BackupOutcome o)
     {
         try
         {
-            o.StoredBytesTotal = repo.StoredBytes();
-            o.SnapshotCount = repo.ListSnapshotIds().Count;
+            var snapshots = repo.Storage.List("snapshots", recursive: false).ToList();
+            o.StoredBytesTotal = objects.Values.Sum() + snapshots.Sum(s => s.Size);
+            o.SnapshotCount = snapshots.Count(s => s.Path.EndsWith(".json.gz", StringComparison.Ordinal));
             o.Space = repo.Storage.GetSpace();
+            if (cache != null)
+            {
+                var token = LocalCache.WriteToken(repo.Storage, LocalCache.TokenFile);
+                cache.Save("timeline", new TimelineCacheRecord { Token = token, LastFullCheckUtc = lastFullCheck, Objects = objects });
+                repo.CleanManifestCache();
+            }
         }
-        catch { /* statistics are best effort */ }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* statistics / cache are best effort */ }
     }
 
     // =====================================================================================
@@ -226,6 +259,7 @@ public static class BackupEngine
 
     public const string MirrorMetaDir = ".timevault";
     private const string MirrorIndex = MirrorMetaDir + "/mirror-index.json.gz";
+    private const string MirrorToken = MirrorMetaDir + "/" + LocalCache.TokenFile;
 
     private sealed class MirrorEntry
     {
@@ -246,11 +280,31 @@ public static class BackupEngine
         var scan = ScanSource(ctx, outcome);
         var excludes = new ExcludeMatcher(job.Excludes);
 
-        ctx.Progress?.Report(new BackupProgress(0, "Načítám stav cíle…"));
-        var index = LoadMirrorIndex(storage);
+        var cache = ctx.CacheDir == null ? null : new LocalCache(ctx.CacheDir);
+        var cached = cache?.Load<MirrorCacheRecord>("mirror");
+        Dictionary<string, MirrorEntry> index;
         var remote = new Dictionary<string, StorageItem>(StringComparer.OrdinalIgnoreCase);
-        foreach (var i in storage.List("", recursive: true))
-            if (!i.Path.StartsWith(MirrorMetaDir + "/", StringComparison.Ordinal)) remote.TryAdd(i.Path, i);
+        DateTime lastFullCheck;
+        if (cached != null && LocalCache.IsUsable(cached.Token, LocalCache.ReadToken(storage, MirrorToken), cached.LastFullCheckUtc, job, ctx.NowUtc))
+        {
+            index = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var (p, it) in cached.Files)
+            {
+                remote[p] = new StorageItem(p, it.Size, it.ModifiedUtc);
+                if (it.SourceModifiedUtc is DateTime sm) index[p] = new MirrorEntry { Size = it.Size, ModifiedUtc = sm };
+            }
+            lastFullCheck = cached.LastFullCheckUtc;
+            outcome.UsedLocalCache = true;
+        }
+        else
+        {
+            ctx.Progress?.Report(new BackupProgress(0, "Kontroluji, co už je na cíli…"));
+            index = storage.SupportsModifiedTime ? new(StringComparer.OrdinalIgnoreCase) : LoadMirrorIndex(storage);
+            foreach (var i in storage.List("", recursive: true))
+                if (!i.Path.StartsWith(MirrorMetaDir + "/", StringComparison.Ordinal)) remote.TryAdd(i.Path, i);
+            lastFullCheck = ctx.NowUtc;
+        }
+        cache?.Invalidate("mirror"); // re-written only when this run finishes cleanly
 
         bool Same(ScannedFile f)
         {
@@ -276,13 +330,14 @@ public static class BackupEngine
                     stats.StoredBytes += file.Size;
                     meter.Transferred(file.Size);
                     if (remote.ContainsKey(file.RelativePath)) stats.Modified++; else stats.Added++;
+                    remote[file.RelativePath] = new StorageItem(file.RelativePath, file.Size, storage.SupportsModifiedTime ? file.ModifiedUtc : null);
                 }
                 catch (Exception ex) when (IsFileError(ex))
                 {
                     if (!Directory.Exists(ctx.Source)) throw new DirectoryNotFoundException($"Zdrojová složka zmizela: {job.SourcePath}");
                     outcome.Warnings.Add($"{file.RelativePath}: nelze zkopírovat ({ex.Message}).");
                 }
-                if (lastSave.Elapsed > TimeSpan.FromMinutes(2)) { SaveMirrorIndex(storage, index); lastSave.Restart(); }
+                if (!storage.SupportsModifiedTime && lastSave.Elapsed > TimeSpan.FromMinutes(2)) { SaveMirrorIndex(storage, index); lastSave.Restart(); }
             }
             else index[file.RelativePath] = new MirrorEntry { Size = file.Size, ModifiedUtc = file.ModifiedUtc };
             meter.Done(file.Size);
@@ -303,12 +358,13 @@ public static class BackupEngine
                     if (job.MirrorDeleteMode == MirrorDeleteMode.Archive) storage.Move(p, archive + "/" + p);
                     else storage.Delete(p);
                     index.Remove(p);
+                    remote.Remove(p);
                     stats.Deleted++;
                 }
                 catch (Exception ex) when (IsFileError(ex)) { outcome.Warnings.Add($"{p}: nelze odstranit z cíle ({ex.Message})."); }
             }
         }
-        foreach (var p in index.Keys.Where(p => !sourcePaths.Contains(p) && !remote.ContainsKey(p)).ToList()) index.Remove(p);
+        foreach (var p in index.Keys.Where(p => !remote.ContainsKey(p)).ToList()) index.Remove(p);
 
         // Clean the archive of deleted files
         if (job.MirrorArchiveDays > 0)
@@ -322,7 +378,7 @@ public static class BackupEngine
             }
         }
 
-        SaveMirrorIndex(storage, index);
+        if (!storage.SupportsModifiedTime) SaveMirrorIndex(storage, index);
 
         stats.FileCount = scan.Files.Count;
         stats.DirectoryCount = scan.Directories.Count;
@@ -337,10 +393,23 @@ public static class BackupEngine
             : "Zrcadlo je aktuální – beze změn.") + WarnSuffix(outcome);
         try
         {
-            outcome.StoredBytesTotal = storage.List("", recursive: true).Sum(i => i.Size);
+            outcome.StoredBytesTotal = remote.Values.Sum(i => i.Size);
             outcome.Space = storage.GetSpace();
+            if (cache != null)
+            {
+                var token = LocalCache.WriteToken(storage, MirrorToken);
+                var record = new MirrorCacheRecord { Token = token, LastFullCheckUtc = lastFullCheck };
+                foreach (var (p, r) in remote)
+                    record.Files[p] = new MirrorCacheItem
+                    {
+                        Size = r.Size,
+                        ModifiedUtc = r.ModifiedUtc,
+                        SourceModifiedUtc = index.TryGetValue(p, out var e) ? e.ModifiedUtc : null,
+                    };
+                cache.Save("mirror", record);
+            }
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         return outcome;
     }
 

@@ -130,6 +130,7 @@ public sealed class ConfigStore
             j.VerifyReadPercent = Math.Clamp(j.VerifyReadPercent, 0, 100);
             if (j.VerifyEveryDays < 0) j.VerifyEveryDays = 0;
             if (j.MaxFileSizeMB < 0) j.MaxFileSizeMB = 0;
+            if (j.FullCheckEveryDays < 0) j.FullCheckEveryDays = 0;
         }
         c.Version = 2;
         if (c.General.RetryAfterFailureMinutes < 1) c.General.RetryAfterFailureMinutes = 1;

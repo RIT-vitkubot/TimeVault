@@ -239,6 +239,12 @@ public sealed class BackupJob
     /// <summary>Percentage of stored data to re-read and checksum during verification (0 = only check that all data exists).</summary>
     public int VerifyReadPercent { get; set; } = 5;
 
+    /// <summary>
+    /// The service keeps a local record of what is on the target so it doesn't have to list it every run.
+    /// Every N days the target is checked in full anyway. 0 = always check the target in full (no local record).
+    /// </summary>
+    public int FullCheckEveryDays { get; set; } = 7;
+
     /// <summary>Command run before the backup (cmd /c). A non-zero exit code cancels the backup.</summary>
     public string? PreCommand { get; set; }
     /// <summary>Command run after the backup (always). Env vars TIMEVAULT_RESULT and TIMEVAULT_JOB are set.</summary>
