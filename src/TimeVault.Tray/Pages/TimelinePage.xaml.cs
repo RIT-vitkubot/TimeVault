@@ -267,6 +267,9 @@ public partial class TimelinePage : UserControl, IPage
         _snap = vm.S;
         SnapshotTitle.Text = (vm.S.Id == Timeline.MirrorSnapshotId ? "Zrcadlo · stav z " : "Verze z ") + Fmt.Full(vm.S.CreatedUtc);
         SetSelection(null);
+        // Content of the previous version must not stay on screen – reload it for the newly selected one.
+        Tree.ItemsSource = null;
+        SearchList.ItemsSource = null;
         await RefreshTabAsync();
     }
 
@@ -340,8 +343,9 @@ public partial class TimelinePage : UserControl, IPage
         _browsePath = path.Trim('/');
         BrowsePathText.Text = System.IO.Path.GetFileName(_job.SourcePath.TrimEnd('\\')) + (_browsePath.Length > 0 ? "  ›  " + _browsePath.Replace("/", "  ›  ") : "");
         UpButton.IsEnabled = _browsePath.Length > 0;
-        var items = await RunBusy(() => State.Api.BrowseAsync(_job.Id, _targetId, _snap.Id, _browsePath));
-        if (items == null) return;
+        var snapId = _snap.Id;
+        var items = await RunBusy(() => State.Api.BrowseAsync(_job.Id, _targetId, snapId, _browsePath));
+        if (items == null || _snap?.Id != snapId) return; // user picked another version meanwhile
         Tree.ItemsSource = new ObservableCollection<TreeNodeVM>(items.Select(ToNode));
         if (items.Count == 0) ShowDetailMessage("Složka je prázdná.");
     }
