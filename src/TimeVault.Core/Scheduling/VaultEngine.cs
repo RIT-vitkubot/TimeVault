@@ -139,6 +139,11 @@ public sealed class VaultEngine : IDisposable
     private readonly ICommandRunner _commands;
     private readonly HistoryStore _history;
     private readonly string _cacheRoot;
+
+    /// <summary>How many times one run reconnects to a target that dropped out in the middle.</summary>
+    public const int MaxReconnects = 3;
+    /// <summary>Pause before reconnecting.</summary>
+    public TimeSpan ReconnectDelay { get; set; } = TimeSpan.FromSeconds(30);
     private readonly Action<string> _log;
     private readonly Func<DateTime> _utcNow;
 
@@ -406,6 +411,7 @@ public sealed class VaultEngine : IDisposable
             }
 
             var targets = job.TargetIds.Select(cfg.FindTarget).Where(t => t != null).Cast<BackupTarget>().ToList();
+            int reconnects = 0;
             for (int ti = 0; ti < targets.Count; ti++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -441,6 +447,7 @@ public sealed class VaultEngine : IDisposable
                     var scoped = storage.Sub(job.EffectiveSubfolder);
                     BackupOutcome? outcome = null;
                     RunResult result; string message;
+                    bool reconnect = false;
                     try
                     {
                         var ctx = new BackupContext
@@ -463,10 +470,28 @@ public sealed class VaultEngine : IDisposable
                         InvalidateCache(job.Id);
                     }
                     catch (OperationCanceledException) { throw; }
+                    catch (TargetUnavailableException ex)
+                    {
+                        // connection lost in the middle (VPN dropped, came home, NAS restarted…)
+                        result = RunResult.Failed; message = ex.Message;
+                        lock (_gate) _targetsOnline[target.Id] = false;
+                        reconnect = reconnects < MaxReconnects;
+                        _log($"  {prefix}{ex.Message}" + (reconnect ? $" – zkusím se znovu připojit ({reconnects + 1}/{MaxReconnects})" : ""));
+                    }
                     catch (Exception ex)
                     {
                         result = RunResult.Failed; message = ex.Message;
                         _log($"  {prefix}chyba: {ex}");
+                    }
+
+                    if (reconnect)
+                    {
+                        reconnects++;
+                        SetLive(ti / (double)targets.Count, prefix + "Cíl se odpojil – za chvíli se zkusím připojit znovu…");
+                        ct.WaitHandle.WaitOne(ReconnectDelay);
+                        ct.ThrowIfCancellationRequested();
+                        ti--; // same target again; already copied data is kept on the target
+                        continue;
                     }
 
                     lock (_gate)

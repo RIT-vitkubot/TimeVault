@@ -345,4 +345,109 @@ public class VaultEngineTests
         Assert.Equal(port, v.Port);
         Assert.Equal("lan", t.WithAddress(0).Host);
     }
+
+    /// <summary>Storage whose connection drops after a number of writes (like a VPN going down).</summary>
+    private sealed class DroppingStorage(IBackupStorage inner, Func<bool> dead) : IBackupStorage
+    {
+        private static IOException Lost() => new("Cesta v síti nebyla nalezena.") { HResult = unchecked((int)0x80070035) };
+        public string Location => inner.Location;
+        public bool SupportsModifiedTime => inner.SupportsModifiedTime;
+        public bool Exists(string p) => dead() ? throw Lost() : inner.Exists(p);
+        public Stream OpenRead(string p) => dead() ? throw Lost() : inner.OpenRead(p);
+        public void Write(string p, Stream d, CancellationToken ct = default) { if (dead()) throw Lost(); inner.Write(p, d, ct); }
+        public void Delete(string p) { if (dead()) throw Lost(); inner.Delete(p); }
+        public IEnumerable<StorageItem> List(string prefix, bool recursive) => dead() ? throw Lost() : inner.List(prefix, recursive);
+        public void Move(string a, string b) { if (dead()) throw Lost(); inner.Move(a, b); }
+        public void SetModified(string p, DateTime u) { if (dead()) throw Lost(); inner.SetModified(p, u); }
+        public StorageSpace? GetSpace() => inner.GetSpace();
+        public IDisposable Lock(string p) => inner.Lock(p);
+        public void Dispose() { }
+    }
+
+    private sealed class DroppingConnector : ITargetConnector
+    {
+        public HashSet<string> Down { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public int Writes;
+        public int DropMainAfter = int.MaxValue;
+        public string? Main;
+        public IBackupStorage Open(BackupTarget t)
+        {
+            if (Down.Contains(t.Path)) throw new TargetUnavailableException("nedostupné");
+            var path = t.Path;
+            return new DroppingStorage(new CountingFs(path, this), () => Down.Contains(path));
+        }
+        public bool? QuickCheck(BackupTarget t) => !Down.Contains(t.Path);
+
+        private sealed class CountingFs(string root, DroppingConnector c) : IBackupStorage
+        {
+            private readonly FileSystemStorage _fs = new(root);
+            public string Location => _fs.Location;
+            public bool SupportsModifiedTime => _fs.SupportsModifiedTime;
+            public bool Exists(string p) => _fs.Exists(p);
+            public Stream OpenRead(string p) => _fs.OpenRead(p);
+            public void Write(string p, Stream d, CancellationToken ct = default)
+            {
+                _fs.Write(p, d, ct);
+                if (root == c.Main && !p.Contains("/alive") && ++c.Writes >= c.DropMainAfter) c.Down.Add(root); // VPN drops
+            }
+            public void Delete(string p) => _fs.Delete(p);
+            public IEnumerable<StorageItem> List(string prefix, bool recursive) => _fs.List(prefix, recursive);
+            public void Move(string a, string b) => _fs.Move(a, b);
+            public void SetModified(string p, DateTime u) => _fs.SetModified(p, u);
+            public StorageSpace? GetSpace() => _fs.GetSpace();
+            public IDisposable Lock(string p) => _fs.Lock(p);
+            public void Dispose() { }
+        }
+    }
+
+    [Theory]
+    [InlineData(BackupMode.Mirror)]
+    [InlineData(BackupMode.Timeline)]
+    public void ConnectionDropsMidRun_ReconnectsThroughOtherAddress_NoWarningFlood(BackupMode mode)
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src");
+        for (int i = 0; i < 60; i++) Files.Write(src, $"d{i % 6}/f{i}.txt", "obsah " + i);
+        var main = Path.Combine(t.Path, "wg"); var home = Path.Combine(t.Path, "lan");
+        var store = new ConfigStore(Path.Combine(t.Path, "config.json"));
+        var cfg = new AppConfig();
+        cfg.Targets.Add(new BackupTarget { Name = "SRAC", Path = main, AlternateAddresses = { home } });
+        cfg.Jobs.Add(new BackupJob { Name = "PF", SourcePath = src, TargetIds = { cfg.Targets[0].Id }, Mode = mode, Schedule = { Kind = ScheduleKind.Manual }, VerifyEveryDays = 0 });
+        store.Save(cfg);
+        var conn = new DroppingConnector { Main = main, DropMainAfter = 15 };
+        var logs = new List<string>();
+        var engine = new VaultEngine(store, Path.Combine(t.Path, "state.json"), conn, new FakeProbe(), new PlainSecrets(), log: m => { lock (logs) logs.Add(m); }, commands: new FakeCommands())
+            { ReconnectDelay = TimeSpan.FromMilliseconds(50) };
+        engine.RunNow(store.Snapshot().Jobs[0].Id); engine.WaitForIdle(TimeSpan.FromSeconds(60));
+
+        var st = engine.GetStatus().Jobs[0];
+        Assert.Equal(RunResult.Success, st.LastResult);
+        Assert.Equal(home, st.Targets[0].LastAddressUsed);
+        Assert.DoesNotContain(logs, l => l.Contains("nelze"));
+        Assert.Contains(logs, l => l.Contains("odpojil") && l.Contains("znovu připojit"));
+        Assert.True(Directory.Exists(Path.Combine(home, "PF")));
+    }
+
+    [Fact]
+    public void ConnectionDropsMidRun_AllAddressesGone_FailsWithoutWarningFlood()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src");
+        for (int i = 0; i < 60; i++) Files.Write(src, $"f{i}.txt", "x" + i);
+        var main = Path.Combine(t.Path, "wg");
+        var store = new ConfigStore(Path.Combine(t.Path, "config.json"));
+        var cfg = new AppConfig();
+        cfg.Targets.Add(new BackupTarget { Name = "SRAC", Path = main });
+        cfg.Jobs.Add(new BackupJob { Name = "PF", SourcePath = src, TargetIds = { cfg.Targets[0].Id }, Mode = BackupMode.Mirror, Schedule = { Kind = ScheduleKind.Manual } });
+        store.Save(cfg);
+        var conn = new DroppingConnector { Main = main, DropMainAfter = 10 };
+        var logs = new List<string>();
+        var engine = new VaultEngine(store, Path.Combine(t.Path, "state.json"), conn, new FakeProbe(), new PlainSecrets(), log: m => { lock (logs) logs.Add(m); }, commands: new FakeCommands())
+            { ReconnectDelay = TimeSpan.FromMilliseconds(50) };
+        engine.RunNow(store.Snapshot().Jobs[0].Id); engine.WaitForIdle(TimeSpan.FromSeconds(60));
+        var st = engine.GetStatus().Jobs[0];
+        Assert.Equal(RunResult.Failed, st.LastResult);
+        Assert.Contains("odpojil", st.LastMessage + string.Join("|", logs));
+        Assert.DoesNotContain(logs, l => l.Contains("nelze zkopírovat"));
+    }
 }

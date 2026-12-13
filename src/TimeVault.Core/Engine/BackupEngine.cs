@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
 using TimeVault.Core.Config;
+using TimeVault.Core.Scheduling;
 using TimeVault.Core.Storage;
 
 namespace TimeVault.Core.Engine;
@@ -140,6 +141,7 @@ public static class BackupEngine
         var stats = manifest.Stats;
         stats.SkippedFiles = outcome.Stats.SkippedFiles;
         var meter = new Meter(ctx, scan.TotalBytes);
+        var watch = new TargetWatch(repo.Storage, "alive");
 
         foreach (var file in scan.Files)
         {
@@ -177,10 +179,12 @@ public static class BackupEngine
                     meter.Report(file.RelativePath);
                 }, ct);
                 manifest.Files.Add(entry);
+                watch.Ok();
             }
             catch (Exception ex) when (IsFileError(ex))
             {
                 if (!Directory.Exists(ctx.Source)) throw new DirectoryNotFoundException($"Zdrojová složka zmizela: {job.SourcePath}");
+                watch.Failed(ex); // target gone → abort instead of thousands of warnings
                 if (prev != null)
                 {
                     manifest.Files.Add(prev); // keep the last good version rather than losing the file
@@ -315,6 +319,7 @@ public static class BackupEngine
 
         var meter = new Meter(ctx, scan.TotalBytes);
         var lastSave = Stopwatch.StartNew();
+        var watch = new TargetWatch(storage, MirrorMetaDir + "/alive");
         foreach (var file in scan.Files)
         {
             ct.ThrowIfCancellationRequested();
@@ -331,10 +336,12 @@ public static class BackupEngine
                     meter.Transferred(file.Size);
                     if (remote.ContainsKey(file.RelativePath)) stats.Modified++; else stats.Added++;
                     remote[file.RelativePath] = new StorageItem(file.RelativePath, file.Size, storage.SupportsModifiedTime ? file.ModifiedUtc : null);
+                    watch.Ok();
                 }
                 catch (Exception ex) when (IsFileError(ex))
                 {
                     if (!Directory.Exists(ctx.Source)) throw new DirectoryNotFoundException($"Zdrojová složka zmizela: {job.SourcePath}");
+                    watch.Failed(ex);
                     outcome.Warnings.Add($"{file.RelativePath}: nelze zkopírovat ({ex.Message}).");
                 }
                 if (!storage.SupportsModifiedTime && lastSave.Elapsed > TimeSpan.FromMinutes(2)) { SaveMirrorIndex(storage, index); lastSave.Restart(); }
@@ -361,7 +368,7 @@ public static class BackupEngine
                     remote.Remove(p);
                     stats.Deleted++;
                 }
-                catch (Exception ex) when (IsFileError(ex)) { outcome.Warnings.Add($"{p}: nelze odstranit z cíle ({ex.Message})."); }
+                catch (Exception ex) when (IsFileError(ex)) { watch.Failed(ex); outcome.Warnings.Add($"{p}: nelze odstranit z cíle ({ex.Message})."); }
             }
         }
         foreach (var p in index.Keys.Where(p => !remote.ContainsKey(p)).ToList()) index.Remove(p);
@@ -474,4 +481,43 @@ public static class Format
 
     public static string Duration(TimeSpan t) =>
         t.TotalHours >= 1 ? $"{(int)t.TotalHours} h {t.Minutes} min" : t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} min {t.Seconds} s" : $"{t.Seconds} s";
+}
+
+/// <summary>
+/// Tells a problem with one file from a lost target (network dropped, VPN disconnected, disk unplugged).
+/// On a network-looking error, or after many failures in a row, it probes the target; when the probe
+/// fails the run is aborted with <see cref="TargetUnavailableException"/> so the service can reconnect
+/// (possibly through another address) instead of logging every remaining file as a warning.
+/// </summary>
+internal sealed class TargetWatch(IBackupStorage storage, string probePath)
+{
+    private int _consecutive;
+    public void Ok() => _consecutive = 0;
+
+    public void Failed(Exception ex)
+    {
+        _consecutive++;
+        if (!LooksLikeLostConnection(ex) && _consecutive % 20 != 0) return;
+        if (!Alive()) throw new TargetUnavailableException($"Cíl se během zálohy odpojil ({ex.Message})", ex);
+    }
+
+    private bool Alive()
+    {
+        try { storage.WriteAllBytes(probePath, new byte[] { 1 }); return true; }
+        catch (Exception e) when (e is not OperationCanceledException) { return false; }
+    }
+
+    // ERROR_BAD_NETPATH, ERROR_UNEXP_NET_ERR, ERROR_NETNAME_DELETED, ERROR_BAD_NET_NAME, ERROR_SEM_TIMEOUT,
+    // ERROR_NETWORK_UNREACHABLE, ERROR_HOST_UNREACHABLE, ERROR_CONNECTION_ABORTED, ERROR_NOT_CONNECTED, ERROR_DEVICE_NOT_CONNECTED
+    private static readonly HashSet<int> NetCodes = new() { 53, 59, 64, 67, 121, 1231, 1232, 1236, 2250, 1167 };
+
+    internal static bool LooksLikeLostConnection(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            if (e is TargetUnavailableException or System.Net.Sockets.SocketException or System.Net.Http.HttpRequestException) return true;
+            if (e is IOException && NetCodes.Contains(e.HResult & 0xFFFF)) return true;
+        }
+        return false;
+    }
 }
