@@ -30,6 +30,14 @@ public sealed class SnapshotVM
     public string Written { get; init; } = "";
     public Visibility StatsVisibility { get; init; }
     public Thickness RailMargin { get; init; }
+    /// <summary>Something was added / changed / deleted in this version.</summary>
+    public bool HasChanges { get; init; }
+    public double RowOpacity => HasChanges ? 1.0 : 0.6;
+    public double RowHeight => HasChanges ? 58 : 46;
+    public double DotSize => HasChanges ? 14 : 9;
+    public Thickness DotMargin => new(0, HasChanges ? 13 : 15, 0, 0);
+    public Brush DotStroke { get; init; } = Brushes.Gray;
+    public Brush DotFill { get; init; } = Brushes.Transparent;
 }
 
 public sealed class TreeNodeVM : Observable
@@ -52,6 +60,10 @@ public sealed class FileRowVM
     public string Sub { get; init; } = "";
     public string Right { get; init; } = "";
     public bool IsDirectory { get; init; }
+    /// <summary>Version to restore from (null = the selected version).</summary>
+    public string? SnapshotId { get; init; }
+    /// <summary>Text for the restore bar, e.g. "z verze 10. 12. 15:36 (poslední, kde ještě byla)".</summary>
+    public string? From { get; init; }
     public SymbolRegular Symbol { get; init; }
     public Brush IconBrush { get; init; } = Brushes.Gray;
 }
@@ -210,6 +222,7 @@ public partial class TimelinePage : UserControl, IPage
         _targetId = targetId;
         var token = ++_loadToken;
         SnapshotList.ItemsSource = null;
+        _allSnaps = new();
         _snap = null;
         ClearDetail();
         if (_job == null)
@@ -224,15 +237,38 @@ public partial class TimelinePage : UserControl, IPage
             if (token != _loadToken) return;
             if (list.Count == 0) { ShowSnapshotEmpty("Na tomto cíli zatím není žádná záloha."); return; }
             SnapshotEmpty.Visibility = Visibility.Collapsed;
-            var vms = list.Select((s, i) => ToVM(s, i, list.Count)).ToList();
-            SnapshotList.ItemsSource = vms;
-            SnapshotCount.Text = _job.Mode == BackupMode.Mirror ? "zrcadlo" : Fmt.Count(list.Count, "verze", "verze", "verzí");
-            SnapshotList.SelectedIndex = 0;
+            _allSnaps = list;
+            ApplySnapshotFilter(null);
         }
         catch (Exception ex)
         {
             if (token == _loadToken) ShowSnapshotEmpty("Verze nejde načíst: " + ex.Message);
         }
+    }
+
+    /// <summary>All versions of the current job/target, newest first (unfiltered).</summary>
+    private List<SnapshotSummary> _allSnaps = new();
+
+    private static bool Changed(SnapshotSummary s) =>
+        s.Id == Timeline.MirrorSnapshotId || s.Stats.Added + s.Stats.Modified + s.Stats.Deleted > 0;
+
+    private void ApplySnapshotFilter(string? selectId)
+    {
+        var onlyChanged = OnlyChangedBox.IsChecked == true;
+        var shown = onlyChanged ? _allSnaps.Where((s, i) => Changed(s) || i == _allSnaps.Count - 1).ToList() : _allSnaps;
+        var vms = shown.Select((s, i) => ToVM(s, i, shown.Count)).ToList();
+        SnapshotList.ItemsSource = vms;
+        var mirror = _job?.Mode == BackupMode.Mirror;
+        int unchanged = _allSnaps.Count(s => !Changed(s));
+        SnapshotCount.Text = mirror ? "zrcadlo"
+            : Fmt.Count(_allSnaps.Count, "verze", "verze", "verzí") + (onlyChanged && unchanged > 0 ? $" ({unchanged} skryto)" : "");
+        OnlyChangedBox.Visibility = Vis.Of(!mirror);
+        SnapshotList.SelectedItem = vms.FirstOrDefault(v => v.S.Id == selectId) ?? vms.FirstOrDefault();
+    }
+
+    private void OnlyChanged_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_allSnaps.Count > 0) ApplySnapshotFilter(_snap?.Id);
     }
 
     private void ShowSnapshotEmpty(string text)
@@ -246,16 +282,27 @@ public partial class TimelinePage : UserControl, IPage
     {
         var mirror = s.Id == Timeline.MirrorSnapshotId;
         var st = s.Stats;
+        var changed = Changed(s);
+        // only non-zero counts are shown, so a version with changes stands out at first sight
+        string Part(int n, string sign) => !mirror && n > 0 ? $"{sign}{n}  " : "";
+        var dotColor = !changed ? "ControlStrongStrokeColorDefaultBrush"
+            : st.Deleted > 0 && st.Added == 0 && st.Modified == 0 ? "SystemFillColorCriticalBrush"
+            : "AccentFillColorDefaultBrush";
         return new SnapshotVM
         {
             S = s,
             Title = Fmt.When(s.CreatedUtc),
             Tag = s.Tag,
             Size = Fmt.Bytes(st.TotalBytes),
-            Added = mirror ? "" : $"+{st.Added}",
-            Modified = mirror ? "" : $"~{st.Modified}",
-            Deleted = mirror ? "" : $"−{st.Deleted}",
-            Written = mirror ? Fmt.Files(st.FileCount) : st.StoredBytes > 0 ? $"   · zapsáno {Fmt.Bytes(st.StoredBytes)}" : "",
+            HasChanges = changed,
+            DotStroke = Brushes2.Res(dotColor),
+            DotFill = changed ? Brushes2.Res(dotColor) : Brushes2.Res("SolidBackgroundFillColorBaseBrush"),
+            Added = Part(st.Added, "+"),
+            Modified = Part(st.Modified, "~"),
+            Deleted = Part(st.Deleted, "−"),
+            Written = mirror ? Fmt.Files(st.FileCount)
+                : !changed ? "beze změn"
+                : st.StoredBytes > 0 ? $"· zapsáno {Fmt.Bytes(st.StoredBytes)}" : "",
             StatsVisibility = Visibility.Visible,
             RailMargin = new Thickness(0, i == 0 ? 20 : 0, 0, i == count - 1 ? 0 : 0) is var m && i == count - 1 ? new Thickness(0, i == 0 ? 20 : 0, 0, 999) : m,
         };
@@ -307,7 +354,7 @@ public partial class TimelinePage : UserControl, IPage
                 if (Tree.ItemsSource == null) await BrowseAsync(_browsePath);
                 break;
             case 1:
-                SearchInfo.Text = "Hledá se ve vybrané verzi. Můžeš použít * a ?.";
+                if (SearchList.ItemsSource == null) SearchInfo.Text = SearchHint();
                 break;
             case 2:
                 if (mirror) { ChangesPanel.Visibility = Visibility.Collapsed; ShowDetailMessage("Zrcadlo uchovává jen aktuální stav, takže nemá změny mezi verzemi.\nPro historii změn přepni zálohu na časovou linku."); }
@@ -402,11 +449,34 @@ public partial class TimelinePage : UserControl, IPage
     private async void Search_Click(object sender, RoutedEventArgs e) => await SearchAsync();
     private async void SearchBox_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) await SearchAsync(); }
 
+    private bool SearchAllVersions => SearchAll.IsChecked == true && _job?.Mode != BackupMode.Mirror;
+
+    private string SearchHint() => SearchAllVersions
+        ? "Hledá v názvech souborů a složek ve všech verzích – najde i to, co už jsi smazal, a řekne kdy. Můžeš použít * a ?."
+        : "Hledá ve vybrané verzi. Můžeš použít * a ?.";
+
+    private void SearchScope_Changed(object sender, RoutedEventArgs e)
+    {
+        if (SearchInfo == null) return;
+        SearchList.ItemsSource = null;
+        SearchInfo.Text = SearchHint();
+    }
+
+    /// <summary>Screenshot mode / deep links: run a search.</summary>
+    public Task SearchFor(string query, bool allVersions = true)
+    {
+        Tabs.SelectedIndex = 1;
+        (allVersions ? SearchAll : SearchOne).IsChecked = true;
+        SearchBox.Text = query;
+        return SearchAsync();
+    }
+
     private async Task SearchAsync()
     {
         if (_job == null || _snap == null) return;
         var q = SearchBox.Text.Trim();
         if (q.Length == 0) return;
+        if (SearchAllVersions) { await SearchHistoryAsync(q); return; }
         var res = await RunBusy(() => State.Api.SearchAsync(_job.Id, _targetId, _snap.Id, q));
         if (res == null) return;
         SearchList.ItemsSource = res.Select(b => new FileRowVM
@@ -420,6 +490,70 @@ public partial class TimelinePage : UserControl, IPage
         SearchInfo.Text = res.Count == 0 ? $"Nic nenalezeno pro „{q}“." : res.Count >= 500 ? "Zobrazeno prvních 500 výsledků – upřesni hledání." : $"Nalezeno: {Fmt.Files(res.Count)}";
     }
 
+    private async Task SearchHistoryAsync(string q)
+    {
+        if (_job == null) return;
+        SearchList.ItemsSource = null;
+        SearchInfo.Text = "Procházím všechny verze… (u velkých záloh to chvíli trvá)";
+        var jobId = _job.Id;
+        var res = await RunBusy(() => State.Api.SearchHistoryAsync(jobId, _targetId, q));
+        if (res == null || _job?.Id != jobId) { SearchInfo.Text = SearchHint(); return; }
+        SearchList.ItemsSource = res.Select(h =>
+        {
+            var folder = System.IO.Path.GetDirectoryName(h.Path.Replace('/', '\\')) is { Length: > 0 } d ? d : "(kořen zálohy)";
+            string status = h.ExistsInLatest
+                ? $"Existuje  ·  ve {Fmt.Count(h.VersionCount, "verzi", "verzích", "verzích")}" + (h.ChangeCount > 0 ? $", {Fmt.Count(h.ChangeCount, "změna", "změny", "změn")}" : "")
+                : $"Smazáno {Fmt.When(h.DeletedUtc ?? h.LastSeenUtc)}  ·  naposledy ve verzi z {Fmt.When(h.LastSeenUtc)}";
+            return new FileRowVM
+            {
+                Name = h.Name,
+                Path = h.Path,
+                IsDirectory = h.IsDirectory,
+                SnapshotId = h.LastSnapshotId,
+                From = h.ExistsInLatest ? $"z verze {Fmt.When(h.LastSeenUtc)}" : $"z verze {Fmt.When(h.LastSeenUtc)}, poslední kde ještě byl{(h.IsDirectory ? "a" : "")}",
+                Sub = status + "  ·  " + folder,
+                Right = Fmt.Bytes(h.Size),
+                Symbol = h.IsDirectory ? SymbolRegular.Folder24 : FileIcons.Of(h.Name),
+                IconBrush = !h.ExistsInLatest ? Brushes2.Res("SystemFillColorCriticalBrush") : h.IsDirectory ? Brushes2.Folder : Brushes2.Res("TextFillColorSecondaryBrush"),
+            };
+        }).ToList();
+        int deleted = res.Count(h => !h.ExistsInLatest);
+        SearchInfo.Text = res.Count == 0 ? $"„{q}“ není v žádné verzi."
+            : (res.Count >= 500 ? "Zobrazeno prvních 500 výsledků – upřesni hledání. " : $"Nalezeno: {res.Count}" + (deleted > 0 ? $", z toho smazané: {deleted} (nahoře, červeně). " : ". "))
+              + "Klikni a dej Obnovit vybrané, nebo dvojklikem otevři verzi, kde ještě byl.";
+    }
+
+    private async void SearchList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (SearchList.SelectedItem is FileRowVM { SnapshotId: not null } f) await OpenInVersionAsync(f);
+    }
+
+    /// <summary>Selects the version a search hit comes from and shows it there (folder → content, file → its history).</summary>
+    private async Task OpenInVersionAsync(FileRowVM f)
+    {
+        if (_allSnaps.All(s => s.Id != f.SnapshotId)) return;
+        if (SnapshotList.ItemsSource is IEnumerable<SnapshotVM> shown && shown.All(v => v.S.Id != f.SnapshotId))
+            OnlyChangedBox.IsChecked = false; // make sure the version is in the list
+        var vm = (SnapshotList.ItemsSource as IEnumerable<SnapshotVM>)?.FirstOrDefault(v => v.S.Id == f.SnapshotId);
+        if (vm == null) return;
+        if (f.IsDirectory)
+        {
+            _browsePath = f.Path;
+            Tabs.SelectedIndex = 0;
+            if (SnapshotList.SelectedItem == vm) { Tree.ItemsSource = null; await BrowseAsync(f.Path); }
+            else SnapshotList.SelectedItem = vm; // reloads the content of that version at _browsePath
+        }
+        else
+        {
+            HistoryPathBox.Text = f.Path;
+            SnapshotList.SelectedItem = vm;
+            Tabs.SelectedIndex = 3;
+            await LoadHistoryAsync(f.Path);
+        }
+        SnapshotList.ScrollIntoView(vm);
+        SetSelection((f.Path, f.IsDirectory, f.SnapshotId), f.From);
+    }
+
     // ---- Změny
 
     private async Task LoadChangesAsync()
@@ -430,10 +564,15 @@ public partial class TimelinePage : UserControl, IPage
         ChAdded.Text = $"+ {res.Count(c => c.Kind == ChangeKind.Added)} přidáno";
         ChModified.Text = $"~ {res.Count(c => c.Kind == ChangeKind.Modified)} změněno";
         ChDeleted.Text = $"− {res.Count(c => c.Kind == ChangeKind.Deleted)} smazáno";
+        // a deleted file is only in the previous version → restore it from there
+        var idx = _allSnaps.FindIndex(s => s.Id == _snap.Id);
+        var prev = idx >= 0 && idx + 1 < _allSnaps.Count ? _allSnaps[idx + 1] : null;
         ChangesList.ItemsSource = res.OrderBy(c => c.Kind).ThenBy(c => c.Path, StringComparer.OrdinalIgnoreCase).Select(c => new FileRowVM
         {
             Name = System.IO.Path.GetFileName(c.Path),
             Path = c.Path,
+            SnapshotId = c.Kind == ChangeKind.Deleted ? prev?.Id : null,
+            From = c.Kind == ChangeKind.Deleted && prev != null ? $"z verze {Fmt.When(prev.CreatedUtc)}, před smazáním" : null,
             Sub = (c.Kind switch { ChangeKind.Added => "Přidáno", ChangeKind.Modified => "Změněno", _ => "Smazáno" })
                   + (System.IO.Path.GetDirectoryName(c.Path.Replace('/', '\\')) is { Length: > 0 } d ? "  ·  " + d : ""),
             Right = c.Kind == ChangeKind.Modified && c.PreviousSize is { } p ? $"{Fmt.Bytes(p)} → {Fmt.Bytes(c.Size)}" : Fmt.Bytes(c.Size),
@@ -447,8 +586,7 @@ public partial class TimelinePage : UserControl, IPage
     {
         if ((sender as ListBox)?.SelectedItem is FileRowVM f)
         {
-            // a deleted file only exists in the previous version → restore it from the history tab
-            SetSelection((f.Path, f.IsDirectory, null));
+            SetSelection((f.Path, f.IsDirectory, f.SnapshotId), f.From);
             if (!f.IsDirectory) HistoryPathBox.Text = f.Path;
         }
     }

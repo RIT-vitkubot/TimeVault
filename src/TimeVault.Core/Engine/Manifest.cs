@@ -74,6 +74,28 @@ public sealed class BrowseItem
     public DateTime? ModifiedUtc { get; set; }
 }
 
+/// <summary>A file or folder found by searching through all versions of a timeline backup.</summary>
+public sealed class HistoryHit
+{
+    public string Path { get; set; } = "";
+    public string Name { get; set; } = "";
+    public bool IsDirectory { get; set; }
+    /// <summary>Size in the last version that contained it (folder = sum of its files).</summary>
+    public long Size { get; set; }
+    public DateTime FirstSeenUtc { get; set; }
+    public DateTime LastSeenUtc { get; set; }
+    /// <summary>Newest version that contains it – restore from here.</summary>
+    public string LastSnapshotId { get; set; } = "";
+    public bool ExistsInLatest { get; set; }
+    /// <summary>Version in which it disappeared (null while it still exists).</summary>
+    public DateTime? DeletedUtc { get; set; }
+    public string? DeletedSnapshotId { get; set; }
+    /// <summary>In how many versions it is.</summary>
+    public int VersionCount { get; set; }
+    /// <summary>Files: how many times the content changed between versions.</summary>
+    public int ChangeCount { get; set; }
+}
+
 public sealed class FileVersion
 {
     public string SnapshotId { get; set; } = "";

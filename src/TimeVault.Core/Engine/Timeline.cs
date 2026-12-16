@@ -114,6 +114,93 @@ public static class Timeline
         return versions;
     }
 
+    /// <summary>Builds a name matcher: glob (* ?) or case-insensitive substring; with '/' it matches the whole path.</summary>
+    public static Func<string, bool> Matcher(string query)
+    {
+        query = query.Trim().Replace('\\', '/');
+        bool onPath = query.Contains('/');
+        if (query.Contains('*') || query.Contains('?'))
+        {
+            var em = new ExcludeMatcher(new[] { query });
+            return em.IsExcluded; // name pattern, or path pattern when it contains '/'
+        }
+        return onPath
+            ? p => p.Contains(query.Trim('/'), StringComparison.OrdinalIgnoreCase)
+            : p => p.AsSpan(p.LastIndexOf('/') + 1).Contains(query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Searches files and folders by name through ALL versions (oldest → newest) and reports for each hit
+    /// when it first appeared, the last version containing it and – if it is gone – in which version it disappeared.
+    /// Deleted items come first (most recently deleted on top).
+    /// </summary>
+    public static List<HistoryHit> SearchHistory(SnapshotRepository repo, string query, Func<string, SnapshotManifest>? load = null,
+        int limit = 500, CancellationToken ct = default)
+    {
+        load ??= repo.LoadSnapshot;
+        if (string.IsNullOrWhiteSpace(query)) return new();
+        var match = Matcher(query);
+        var hits = new Dictionary<string, HistoryHit>(StringComparer.Ordinal);
+        var lastEntry = new Dictionary<string, SnapshotEntry>(StringComparer.Ordinal);
+        var presentBefore = new HashSet<string>(StringComparer.Ordinal);
+        const int maxTracked = 5000;
+
+        var ids = repo.ListSnapshotIds();
+        for (int si = 0; si < ids.Count; si++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var m = load(ids[si]);
+            var present = new HashSet<string>(StringComparer.Ordinal);
+            var dirSizes = new Dictionary<string, long>(StringComparer.Ordinal);
+
+            // folders: explicit ones + parents of files
+            var dirs = new HashSet<string>(m.Directories, StringComparer.Ordinal);
+            foreach (var f in m.Files)
+                for (int i = f.Path.LastIndexOf('/'); i > 0; i = f.Path.LastIndexOf('/', i - 1))
+                    if (!dirs.Add(f.Path[..i])) break;
+            foreach (var d in dirs)
+                if (match(d) && (hits.ContainsKey(d) || hits.Count < maxTracked)) { present.Add(d); dirSizes[d] = 0; }
+            if (dirSizes.Count > 0)
+                foreach (var f in m.Files)
+                    for (int i = f.Path.LastIndexOf('/'); i > 0; i = f.Path.LastIndexOf('/', i - 1))
+                        if (dirSizes.ContainsKey(f.Path[..i])) dirSizes[f.Path[..i]] += f.Size;
+
+            foreach (var p in present)
+                Touch(p, true, dirSizes[p], null);
+            foreach (var f in m.Files)
+                if (match(f.Path) && (hits.ContainsKey(f.Path) || hits.Count < maxTracked)) { present.Add(f.Path); Touch(f.Path, false, f.Size, f); }
+
+            foreach (var gone in presentBefore.Where(p => !present.Contains(p)))
+            {
+                var h = hits[gone];
+                h.DeletedUtc = m.CreatedUtc; h.DeletedSnapshotId = ids[si];
+            }
+            presentBefore = present;
+
+            void Touch(string path, bool dir, long size, SnapshotEntry? e)
+            {
+                if (!hits.TryGetValue(path, out var h))
+                    hits[path] = h = new HistoryHit { Path = path, Name = path[(path.LastIndexOf('/') + 1)..], IsDirectory = dir, FirstSeenUtc = m.CreatedUtc };
+                h.VersionCount++;
+                h.LastSeenUtc = m.CreatedUtc; h.LastSnapshotId = ids[si]; h.Size = size;
+                h.DeletedUtc = null; h.DeletedSnapshotId = null; // (re)appeared
+                if (e != null)
+                {
+                    if (lastEntry.TryGetValue(path, out var prev) && !prev.SameContentAs(e)) h.ChangeCount++;
+                    lastEntry[path] = e;
+                }
+            }
+        }
+        foreach (var h in hits.Values) h.ExistsInLatest = presentBefore.Contains(h.Path);
+
+        return hits.Values
+            .OrderBy(h => h.ExistsInLatest)
+            .ThenByDescending(h => h.DeletedUtc)
+            .ThenByDescending(h => h.IsDirectory)
+            .ThenBy(h => h.Path, StringComparer.OrdinalIgnoreCase)
+            .Take(limit).ToList();
+    }
+
     private static Func<string, bool> Selector(RestoreRequest req)
     {
         var selection = req.Paths.Select(StorageExtensions.Norm).Where(p => p.Length > 0).ToList();

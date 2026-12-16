@@ -64,8 +64,12 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <Grid Margin="18,14,18,8">
-                        <TextBlock Text="Verze" Style="{StaticResource TvCardTitle}" />
-                        <TextBlock x:Name="SnapshotCount" Style="{StaticResource TvCaption}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <TextBlock Text="Verze" Style="{StaticResource TvCardTitle}" VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <CheckBox x:Name="OnlyChangedBox" Content="Jen se změnami" MinWidth="0" Padding="6,0,0,0" FontSize="12" Margin="0,0,12,0"
+                                      ToolTip="Skrýt verze, ve kterých se nic nezměnilo" Checked="OnlyChanged_Changed" Unchecked="OnlyChanged_Changed" />
+                            <TextBlock x:Name="SnapshotCount" Style="{StaticResource TvCaption}" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Grid>
                     <ListBox x:Name="SnapshotList" Grid.Row="1" Style="{StaticResource TvPlainList}" Padding="8,0,8,8" SelectionChanged="SnapshotList_SelectionChanged">
                         <ListBox.ItemContainerStyle>
@@ -75,7 +79,7 @@
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type pages:SnapshotVM}">
-                                <Grid MinHeight="58">
+                                <Grid MinHeight="{Binding RowHeight}" Opacity="{Binding RowOpacity}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="34" />
                                         <ColumnDefinition Width="*" />
@@ -83,10 +87,9 @@
                                     <!-- rail -->
                                     <Rectangle Width="2" Fill="{DynamicResource ControlStrongStrokeColorDefaultBrush}" Opacity="0.45" HorizontalAlignment="Center"
                                                Margin="{Binding RailMargin}" />
-                                    <Ellipse Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,14,0,0" StrokeThickness="2"
-                                             Stroke="{DynamicResource AccentFillColorDefaultBrush}" Fill="{DynamicResource SolidBackgroundFillColorBaseBrush}" />
-                                    <Ellipse Width="6" Height="6" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,17,0,0"
-                                             Fill="{DynamicResource AccentFillColorDefaultBrush}" Visibility="{Binding TagVisibility}" />
+                                    <!-- dot: filled + colored = something changed, small hollow = nothing changed -->
+                                    <Ellipse Width="{Binding DotSize}" Height="{Binding DotSize}" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="{Binding DotMargin}" StrokeThickness="2"
+                                             Stroke="{Binding DotStroke}" Fill="{Binding DotFill}" />
                                     <StackPanel Grid.Column="1" Margin="2,9,10,9">
                                         <Grid>
                                             <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" />
@@ -100,7 +103,7 @@
                                             </StackPanel>
                                         </Border>
                                         <TextBlock Margin="0,3,0,0" FontSize="12" Visibility="{Binding StatsVisibility}">
-                                            <Run Text="{Binding Added, Mode=OneWay}" Foreground="{DynamicResource SystemFillColorSuccessBrush}" /><Run Text="  " /><Run Text="{Binding Modified, Mode=OneWay}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" /><Run Text="  " /><Run Text="{Binding Deleted, Mode=OneWay}" Foreground="{DynamicResource SystemFillColorCriticalBrush}" /><Run Text="{Binding Written, Mode=OneWay}" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                            <Run Text="{Binding Added, Mode=OneWay}" Foreground="{DynamicResource SystemFillColorSuccessBrush}" FontWeight="SemiBold" /><Run Text="{Binding Modified, Mode=OneWay}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" FontWeight="SemiBold" /><Run Text="{Binding Deleted, Mode=OneWay}" Foreground="{DynamicResource SystemFillColorCriticalBrush}" FontWeight="SemiBold" /><Run Text="{Binding Written, Mode=OneWay}" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
                                         </TextBlock>
                                     </StackPanel>
                                 </Grid>
@@ -164,6 +167,7 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <Grid>
@@ -171,11 +175,15 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ui:TextBox x:Name="SearchBox" PlaceholderText="Název souboru nebo vzor, např. *.docx" Icon="{ui:SymbolIcon Search24}" KeyDown="SearchBox_KeyDown" />
+                            <ui:TextBox x:Name="SearchBox" PlaceholderText="Název souboru nebo složky, např. TEST nebo *.docx" Icon="{ui:SymbolIcon Search24}" KeyDown="SearchBox_KeyDown" />
                             <ui:Button Grid.Column="1" Content="Hledat" Appearance="Primary" Margin="8,0,0,0" Click="Search_Click" />
                         </Grid>
-                        <TextBlock x:Name="SearchInfo" Grid.Row="1" Style="{StaticResource TvCaption}" Margin="2,10,0,6" />
-                        <ListBox x:Name="SearchList" Grid.Row="2" Style="{StaticResource TvPlainList}" ItemTemplate="{StaticResource FileRow}" SelectionChanged="FileList_SelectionChanged" Margin="-6,0">
+                        <WrapPanel Grid.Row="1" Margin="2,10,0,0">
+                            <RadioButton x:Name="SearchAll" Content="Ve všech verzích (najde i smazané)" IsChecked="True" GroupName="scope" MinWidth="0" Margin="0,0,18,0" Checked="SearchScope_Changed" />
+                            <RadioButton x:Name="SearchOne" Content="Jen ve vybrané verzi" GroupName="scope" MinWidth="0" Checked="SearchScope_Changed" />
+                        </WrapPanel>
+                        <TextBlock x:Name="SearchInfo" Grid.Row="2" Style="{StaticResource TvCaption}" Margin="2,10,0,6" TextWrapping="Wrap" TextTrimming="None" />
+                        <ListBox x:Name="SearchList" Grid.Row="3" MouseDoubleClick="SearchList_MouseDoubleClick" Style="{StaticResource TvPlainList}" ItemTemplate="{StaticResource FileRow}" SelectionChanged="FileList_SelectionChanged" Margin="-6,0">
                             <ListBox.ItemContainerStyle>
                                 <Style TargetType="ListBoxItem" BasedOn="{StaticResource TvListItem}">
                                     <Setter Property="Padding" Value="8,2" />

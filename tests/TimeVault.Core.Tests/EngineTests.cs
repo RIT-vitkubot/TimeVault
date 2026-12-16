@@ -660,3 +660,85 @@ public class LocalCacheTests
 }
 
 internal sealed class SyncProgress(Action<BackupProgress> a) : IProgress<BackupProgress> { public void Report(BackupProgress v) => a(v); }
+
+public class HistorySearchTests
+{
+    [Fact]
+    public void FindsDeletedFolder_WithWhenItWasDeleted_AndLastVersionContainingIt()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src");
+        var store = new MemoryStorage();
+        var job = new BackupJob { Name = "MOE", SourcePath = src, Mode = BackupMode.Timeline };
+        var t0 = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+        BackupOutcome Run(int h) => BackupEngine.Run(new BackupContext { Job = job, Storage = store, NowUtc = t0.AddHours(h) });
+
+        Files.Write(src, "TEST/a.txt", "a");
+        Files.Write(src, "TEST/sub/b.txt", "bb");
+        Files.Write(src, "docs/test-plan.md", "plan");
+        Files.Write(src, "other.txt", "1");
+        var v1 = Run(0).SnapshotId!;
+        Files.Write(src, "other.txt", "22", t0.AddHours(1));
+        Files.Write(src, "docs/test-plan.md", "plan 2", t0.AddHours(1));
+        var v2 = Run(1).SnapshotId!;
+        Directory.Delete(Path.Combine(src, "TEST"), true);
+        var v3 = Run(2).SnapshotId!;
+        Files.Write(src, "x.txt", "x");
+        Run(3);
+
+        var repo = SnapshotRepository.Open(store, null);
+        var hits = Timeline.SearchHistory(repo, "test");
+        Assert.Equal(2, hits.Count); // folder TEST + test-plan.md (files inside TEST don't match by name)
+
+        var dir = hits[0]; // deleted first
+        Assert.Equal("TEST", dir.Path);
+        Assert.True(dir.IsDirectory);
+        Assert.False(dir.ExistsInLatest);
+        Assert.Equal(v2, dir.LastSnapshotId);
+        Assert.Equal(v3, dir.DeletedSnapshotId);
+        Assert.Equal(t0.AddHours(2), dir.DeletedUtc);
+        Assert.Equal(3, dir.Size); // a + bb
+        Assert.Equal(2, dir.VersionCount);
+
+        var plan = hits[1];
+        Assert.Equal("docs/test-plan.md", plan.Path);
+        Assert.True(plan.ExistsInLatest);
+        Assert.Null(plan.DeletedUtc);
+        Assert.Equal(4, plan.VersionCount);
+        Assert.Equal(1, plan.ChangeCount);
+
+        // the last version containing it really has it → restore works from there
+        var dest = t.Sub("restore");
+        Timeline.Restore(repo, repo.LoadSnapshot(dir.LastSnapshotId), new RestoreRequest { Paths = { "TEST" } }, dest);
+        Assert.Equal("bb", File.ReadAllText(Path.Combine(dest, "TEST", "sub", "b.txt")));
+    }
+
+    [Fact]
+    public void Glob_PathQuery_AndReappearingFile()
+    {
+        using var t = new TempDir();
+        var src = t.Sub("src");
+        var store = new MemoryStorage();
+        var job = new BackupJob { Name = "D", SourcePath = src, Mode = BackupMode.Timeline };
+        var t0 = new DateTime(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc);
+        void Run(int h) => BackupEngine.Run(new BackupContext { Job = job, Storage = store, NowUtc = t0.AddHours(h) });
+
+        Files.Write(src, "Škola/práce.docx", "v1");
+        Files.Write(src, "Škola/obr.png", "p");
+        Run(0);
+        File.Delete(Path.Combine(src, "Škola", "práce.docx"));
+        Run(1);
+        Files.Write(src, "Škola/práce.docx", "v2");
+        Run(2);
+
+        var repo = SnapshotRepository.Open(store, null);
+        var docx = Assert.Single(Timeline.SearchHistory(repo, "*.docx"));
+        Assert.True(docx.ExistsInLatest);          // came back → not deleted
+        Assert.Null(docx.DeletedSnapshotId);
+        Assert.Equal(2, docx.VersionCount);
+
+        Assert.Single(Timeline.SearchHistory(repo, "škola/obr"));   // path search, case-insensitive
+        Assert.Empty(Timeline.SearchHistory(repo, "   "));
+        Assert.Equal("Škola", Timeline.SearchHistory(repo, "ŠKOLA")[0].Path);
+    }
+}

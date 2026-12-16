@@ -25,6 +25,7 @@ public static class Commands
     public const string Search = "search";
     public const string Changes = "changes";
     public const string History = "history";
+    public const string SearchHistory = "searchHistory";
     public const string Restore = "restore";
     public const string ReportIdle = "reportIdle";
     public const string GetLog = "getLog";

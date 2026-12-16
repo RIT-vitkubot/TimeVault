@@ -31,6 +31,7 @@ public interface IServiceApi
     Task<List<BrowseItem>> SearchAsync(string jobId, string? targetId, string snapshotId, string query);
     Task<List<FileChange>> ChangesAsync(string jobId, string? targetId, string snapshotId);
     Task<List<FileVersion>> HistoryAsync(string jobId, string? targetId, string path);
+    Task<List<HistoryHit>> SearchHistoryAsync(string jobId, string? targetId, string query);
     Task RestoreAsync(RestoreRequest request);
     Task ChangeRepoPasswordAsync(string jobId, string newPassword);
 
@@ -93,6 +94,8 @@ public sealed class PipeServiceApi : IServiceApi
         Call(Commands.Changes, new SnapshotRef { JobId = jobId, TargetId = targetId, SnapshotId = snapshotId }, 120000, new List<FileChange>());
     public Task<List<FileVersion>> HistoryAsync(string jobId, string? targetId, string path) =>
         Call(Commands.History, new SnapshotRef { JobId = jobId, TargetId = targetId, Path = path }, 300000, new List<FileVersion>());
+    public Task<List<HistoryHit>> SearchHistoryAsync(string jobId, string? targetId, string query) =>
+        Call(Commands.SearchHistory, new SnapshotRef { JobId = jobId, TargetId = targetId, Query = query }, 600000, new List<HistoryHit>());
     public Task RestoreAsync(RestoreRequest request) => Call(Commands.Restore, request, 60000);
     public Task ChangeRepoPasswordAsync(string jobId, string newPassword) =>
         Call(Commands.ChangeRepoPassword, new RepoPasswordChange { JobId = jobId, NewPassword = newPassword }, 300000);

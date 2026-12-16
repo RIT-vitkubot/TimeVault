@@ -107,6 +107,9 @@ public static class ScreenshotRunner
             w.Timeline.SelectTab(1);
             await Settle(600);
             Save(w, $"05b-casova-linka-hledat-{theme}");
+            await w.Timeline.SearchFor("test");
+            await Settle(600);
+            Save(w, $"05c-casova-linka-hledat-smazane-{theme}");
         });
 
         await Step("job-editor", theme, async () =>
@@ -385,6 +388,7 @@ public static class ScreenshotRunner
         public Task<List<BrowseItem>> SearchAsync(string jobId, string? targetId, string snapshotId, string query) => Task.FromException<List<BrowseItem>>(Down());
         public Task<List<FileChange>> ChangesAsync(string jobId, string? targetId, string snapshotId) => Task.FromException<List<FileChange>>(Down());
         public Task<List<FileVersion>> HistoryAsync(string jobId, string? targetId, string path) => Task.FromException<List<FileVersion>>(Down());
+        public Task<List<HistoryHit>> SearchHistoryAsync(string jobId, string? targetId, string query) => Task.FromException<List<HistoryHit>>(Down());
         public Task RestoreAsync(RestoreRequest request) => Task.FromException(Down());
         public Task ChangeRepoPasswordAsync(string jobId, string newPassword) => Task.FromException(Down());
         public Task ReportIdleAsync(double idleSeconds) => Task.FromException(Down());

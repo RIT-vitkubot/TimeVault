@@ -58,7 +58,7 @@ public sealed class DemoServiceApi : IServiceApi
         var n = _now;
         _status = new StatusInfo
         {
-            Version = "2.3.0",
+            Version = "2.4.0",
             ServiceStartedUtc = n.AddDays(-2).AddHours(-3),
             TargetsOnline = new() { [nas.Id] = true, [usb.Id] = true, [s3.Id] = true, [gd.Id] = false, [vps.Id] = true },
             Jobs =
@@ -174,7 +174,9 @@ public sealed class DemoServiceApi : IServiceApi
                 Id = $"s{i:000}",
                 CreatedUtc = t,
                 Tag = i < tags.Length ? tags[i] : null,
-                Stats = new SnapshotStats { FileCount = 18412 - i * 7, TotalBytes = 48 * GB - i * 40 * MB, Added = rnd.Next(14), Modified = rnd.Next(1, 40), Deleted = rnd.Next(4), StoredBytes = (long)(rnd.NextDouble() * 160 * MB) + 1 * MB, DurationSeconds = 30 + rnd.Next(100) },
+                Stats = i is 2 or 6 or 7
+                    ? new SnapshotStats { FileCount = 18412 - i * 7, TotalBytes = 48 * GB - i * 40 * MB, DurationSeconds = 20 } // nothing changed
+                    : new SnapshotStats { FileCount = 18412 - i * 7, TotalBytes = 48 * GB - i * 40 * MB, Added = rnd.Next(14), Modified = rnd.Next(1, 40), Deleted = i == 3 ? 87 : rnd.Next(4), StoredBytes = (long)(rnd.NextDouble() * 160 * MB) + 1 * MB, DurationSeconds = 30 + rnd.Next(100) },
             });
             t = i < 5 ? t.AddHours(-3) : i < 12 ? t.AddDays(-1) : t.AddDays(-7);
         }
@@ -220,6 +222,19 @@ public sealed class DemoServiceApi : IServiceApi
             new() { Path = "Faktury/2026/faktura-2026-031.pdf", Kind = ChangeKind.Added, Size = 120_000 },
             new() { Path = "poznámky-staré.txt", Kind = ChangeKind.Deleted, Size = 3_000 },
         });
+
+    public Task<List<HistoryHit>> SearchHistoryAsync(string jobId, string? targetId, string query)
+    {
+        var snaps = ListSnapshotsAsync(jobId, targetId).Result; // newest first
+        DateTime At(int i) => snaps[Math.Min(i, snaps.Count - 1)].CreatedUtc;
+        string Id(int i) => snaps[Math.Min(i, snaps.Count - 1)].Id;
+        return Task.FromResult(new List<HistoryHit>
+        {
+            new() { Path = "TEST", Name = "TEST", IsDirectory = true, Size = 2_400_000, FirstSeenUtc = At(9), LastSeenUtc = At(4), LastSnapshotId = Id(4), DeletedUtc = At(3), DeletedSnapshotId = Id(3), VersionCount = 6 },
+            new() { Path = "Škola/Matematika 2/test-derivace.pdf", Name = "test-derivace.pdf", Size = 840_000, FirstSeenUtc = At(14), LastSeenUtc = At(8), LastSnapshotId = Id(8), DeletedUtc = At(7), DeletedSnapshotId = Id(7), VersionCount = 7, ChangeCount = 1 },
+            new() { Path = "Škola/Diplomová práce/test-mereni.xlsx", Name = "test-mereni.xlsx", Size = 120_000, FirstSeenUtc = At(17), LastSeenUtc = At(0), LastSnapshotId = Id(0), ExistsInLatest = true, VersionCount = 18, ChangeCount = 5 },
+        });
+    }
 
     public Task<List<FileVersion>> HistoryAsync(string jobId, string? targetId, string path)
     {

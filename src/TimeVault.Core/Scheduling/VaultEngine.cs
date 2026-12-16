@@ -815,7 +815,11 @@ public sealed class VaultEngine : IDisposable
         using (root)
         {
             var repo = SnapshotRepository.Open(scoped, RepoPassword(job));
-            return f(repo, job, $"{job.Id}|{r.TargetId ?? job.TargetIds.FirstOrDefault()}");
+            var tid = r.TargetId ?? job.TargetIds.FirstOrDefault();
+            // snapshot records never change → read them from the local copy when there is one
+            if (job.FullCheckEveryDays > 0)
+                repo.ManifestCacheDir = new LocalCache(Path.Combine(_cacheRoot, Ids.SafeName($"{job.Id}-{tid}"))).ManifestDir;
+            return f(repo, job, $"{job.Id}|{tid}");
         }
     }
 
@@ -889,6 +893,14 @@ public sealed class VaultEngine : IDisposable
     {
         if (r.SnapshotId == Timeline.MirrorSnapshotId) return new();
         return WithRepo(r, (repo, _, key) => Timeline.History(repo, r.Path ?? "", id => LoadCached(key, repo, id)));
+    }
+
+    /// <summary>Find files / folders by name in all versions, including ones that were deleted.</summary>
+    public List<HistoryHit> SearchHistory(SnapshotRef r)
+    {
+        var cfg = _config.Snapshot();
+        if (cfg.FindJob(r.JobId)?.Mode == BackupMode.Mirror) return new();
+        return WithRepo(r, (repo, _, _) => Timeline.SearchHistory(repo, r.Query ?? ""));
     }
 
     public void ChangeRepoPassword(RepoPasswordChange req)
@@ -992,6 +1004,7 @@ public sealed class VaultEngine : IDisposable
             case Commands.Search: return IpcResponse.Success(Search(req.Get<SnapshotRef>()));
             case Commands.Changes: return IpcResponse.Success(Changes(req.Get<SnapshotRef>()));
             case Commands.History: return IpcResponse.Success(History(req.Get<SnapshotRef>()));
+            case Commands.SearchHistory: return IpcResponse.Success(SearchHistory(req.Get<SnapshotRef>()));
             case Commands.Restore: StartRestore(req.Get<RestoreRequest>()); return IpcResponse.Success();
             case Commands.ChangeRepoPassword: ChangeRepoPassword(req.Get<RepoPasswordChange>()); return IpcResponse.Success();
             case Commands.GetRunHistory: { var q = req.Payload is null ? new HistoryQuery() : req.Get<HistoryQuery>(); return IpcResponse.Success(GetRunHistory(q.JobId, q.Limit)); }
