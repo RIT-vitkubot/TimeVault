@@ -30,6 +30,8 @@ public sealed class JobState
     public string JobId { get; set; } = "";
     public DateTime? LastAttemptUtc { get; set; }
     public DateTime? LastSuccessUtc { get; set; }
+    /// <summary>When the user last cancelled a run – the schedule then waits for the next regular slot.</summary>
+    public DateTime? LastCancelUtc { get; set; }
     public RunResult LastResult { get; set; }
     public string? LastMessage { get; set; }
     public List<TargetRunState> Targets { get; set; } = new();
@@ -88,4 +90,6 @@ public sealed class RunRecord
     /// <summary>Total space used on the target after the run.</summary>
     public long StoredBytes { get; set; }
     public string? SnapshotId { get; set; }
+    /// <summary>First warnings of the run (the full count is in the message).</summary>
+    public List<string>? Warnings { get; set; }
 }

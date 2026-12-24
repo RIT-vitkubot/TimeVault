@@ -44,6 +44,14 @@ public sealed class ExcludeMatcher
         return false;
     }
 
+    /// <summary>The path itself or any folder above it is excluded.</summary>
+    public bool IsExcludedWithParents(string relativePath)
+    {
+        for (int i = relativePath.Length; i > 0; i = relativePath.LastIndexOf('/', i - 1))
+            if (IsExcluded(relativePath[..i])) return true;
+        return false;
+    }
+
     private static Regex ToRegex(string glob)
     {
         var sb = new StringBuilder("^");

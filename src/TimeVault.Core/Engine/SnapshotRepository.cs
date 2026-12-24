@@ -83,6 +83,13 @@ public sealed class SnapshotRepository
         Storage.WriteAllBytes(MarkerFile, JsonSerializer.SerializeToUtf8Bytes(Marker, Json.Options));
     }
 
+    /// <summary>Puts back the key header from before <see cref="ChangePassword"/>.</summary>
+    public void RestoreHeader(EncryptionHeader header)
+    {
+        Marker.Encryption = header;
+        Storage.WriteAllBytes(MarkerFile, JsonSerializer.SerializeToUtf8Bytes(Marker, Json.Options));
+    }
+
     public IDisposable Lock() => Storage.Lock("lock");
 
     // ---------------- objects ----------------
@@ -246,6 +253,20 @@ public sealed class SnapshotRepository
 
     public SnapshotManifest LoadSnapshot(string id)
     {
+        var local = LocalManifest(id);
+        if (local != null && File.Exists(local))
+        {
+            try { return DecodeManifest(id); }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException)
+            {
+                try { File.Delete(local); } catch { } // damaged local copy → read the original from the target
+            }
+        }
+        return DecodeManifest(id);
+    }
+
+    private SnapshotManifest DecodeManifest(string id)
+    {
         byte[] data;
         try { data = Unseal(ReadManifestBytes(id)); }
         catch (FileNotFoundException) { throw new FileNotFoundException($"Záloha {id} neexistuje."); }
@@ -328,11 +349,19 @@ public sealed class SnapshotRepository
 
     // ---------------- verification ----------------
 
+    private bool StillCorrupt(string id)
+    {
+        try { GetObject(id); return false; }
+        catch (InvalidDataException) { return true; }
+        catch (IOException) { return false; }
+    }
+
     /// <summary>
     /// Checks that every snapshot can be read, every referenced chunk exists, and re-reads + checksums
-    /// <paramref name="readPercent"/> % of the chunks (random sample).
+    /// <paramref name="readPercent"/> % of the chunks (random sample). With <paramref name="quarantine"/> a damaged chunk
+    /// is moved to corrupt/, so the next backup sees it as missing and uploads it again from the source.
     /// </summary>
-    public VerifyResult Verify(int readPercent, IProgress<BackupProgress>? progress, CancellationToken ct)
+    public VerifyResult Verify(int readPercent, IProgress<BackupProgress>? progress, CancellationToken ct, bool quarantine = false)
     {
         var r = new VerifyResult();
         var objects = ListObjects();
@@ -366,7 +395,12 @@ public sealed class SnapshotRepository
                 ct.ThrowIfCancellationRequested();
                 if (i % 16 == 0) progress?.Report(new BackupProgress(0.2 + 0.8 * i / sample.Count, $"Čtu data {i}/{sample.Count}"));
                 try { GetObject(sample[i]); r.ChunksRead++; r.BytesRead += objects[sample[i]]; }
-                catch (Exception ex) when (ex is IOException or InvalidDataException or CryptographicException) { r.Corrupt.Add(ex.Message); }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or CryptographicException)
+                {
+                    r.Corrupt.Add(ex.Message);
+                    if (quarantine && ex is InvalidDataException && StillCorrupt(sample[i]))
+                        try { Storage.Move(ObjectPath(sample[i]), "corrupt/" + sample[i]); r.Quarantined++; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
             }
         }
         return r;
@@ -398,6 +432,7 @@ public sealed class VerifyResult
     public int ChunksRead { get; set; }
     public long BytesRead { get; set; }
     public int Unreferenced { get; set; }
+    public int Quarantined { get; set; }
     public List<string> Missing { get; } = new();
     public List<string> Corrupt { get; } = new();
     public List<string> Problems { get; } = new();
@@ -405,5 +440,6 @@ public sealed class VerifyResult
 
     public string Message => Ok
         ? $"Záloha je v pořádku: {SnapshotsChecked} záznamů, {ChunksTotal} bloků, přečteno a ověřeno {ChunksRead} ({Format.Bytes(BytesRead)})."
-        : $"Nalezeny problémy: chybějící data {Missing.Count}, poškozené bloky {Corrupt.Count}, nečitelné záznamy {Problems.Count}.";
+        : $"Nalezeny problémy: chybějící data {Missing.Count}, poškozené bloky {Corrupt.Count}, nečitelné záznamy {Problems.Count}."
+          + (Quarantined > 0 ? " Poškozené bloky další záloha nahraje znovu, pokud jsou soubory pořád ve zdroji." : "");
 }

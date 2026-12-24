@@ -7,7 +7,23 @@ public sealed class ScanResult
     public List<ScannedFile> Files { get; } = new();
     public List<string> Directories { get; } = new();
     public List<string> Warnings { get; } = new();
-    public int SkippedOnlineOnly { get; set; }
+    public int SkippedOnlineOnly => OnlineOnly.Count;
+    /// <summary>Cloud placeholders that exist in the source but weren't read.</summary>
+    public HashSet<string> OnlineOnly { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Files over the job's size limit.</summary>
+    public HashSet<string> TooBig { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Folders that exist but couldn't be listed – their content is unknown, NOT deleted.</summary>
+    public HashSet<string> UnreadableDirs { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The path isn't in <see cref="Files"/>, but it still exists (or may exist) in the source.</summary>
+    public bool StillInSource(string path)
+    {
+        if (OnlineOnly.Contains(path)) return true;
+        if (UnreadableDirs.Count == 0) return false;
+        for (int i = path.Length; i > 0; i = path.LastIndexOf('/', i - 1))
+            if (UnreadableDirs.Contains(path[..i])) return true;
+        return false;
+    }
     public long TotalBytes => Files.Sum(f => f.Size);
 }
 
@@ -42,7 +58,9 @@ public static class FileScanner
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
             {
-                result.Warnings.Add($"Nelze číst složku {(rel == "" ? "/" : rel)}: {ex.Message}");
+                if (rel.Length == 0) throw new IOException($"Zdrojovou složku {root} nejde přečíst: {ex.Message}", ex);
+                result.UnreadableDirs.Add(rel);
+                result.Warnings.Add($"Nelze číst složku {rel}: {ex.Message}");
                 continue;
             }
 
@@ -61,7 +79,7 @@ public static class FileScanner
                     // Cloud placeholders (OneDrive "online only") – reading them would download the whole file.
                     if (((int)f.Attributes & (RecallOnDataAccess | RecallOnOpen)) != 0 || f.Attributes.HasFlag(FileAttributes.Offline))
                     {
-                        result.SkippedOnlineOnly++;
+                        result.OnlineOnly.Add(childRel);
                         continue;
                     }
                     result.Files.Add(new ScannedFile(childRel, f.FullName, f.Length, f.LastWriteTimeUtc, (int)f.Attributes));

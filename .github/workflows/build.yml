@@ -95,6 +95,9 @@ jobs:
           Start-Sleep 5
           if ((Get-Service TimeVault).Status -ne "Running") { throw "service not running after install" }
           Write-Host "Installed, service running"
+          $acl = (Get-Acl "$env:ProgramData\TimeVault\config.json").Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+          if ($acl -contains "S-1-5-32-545") { throw "config.json is readable by ordinary users" }
+          Write-Host "Data folder protected: $($acl -join ', ')"
 
           # the situation from the field: service busy + tray open while upgrading
           $tray = Start-Process "$app\TimeVault.exe" -PassThru

@@ -66,7 +66,8 @@ public sealed class ConfigStore
     public ConfigStore(string path)
     {
         Path = path;
-        _current = JsonFile.LoadOrDefault(path, () => new AppConfig());
+        // damaged file (power loss) → last good copy; a missing file means a fresh start
+        _current = JsonFile.LoadOrDefault(path, () => File.Exists(path) ? JsonFile.LoadOrDefault(path + ".bak", () => new AppConfig()) : new AppConfig());
         Normalize(_current);
     }
 
@@ -81,6 +82,7 @@ public sealed class ConfigStore
         lock (_gate)
         {
             JsonFile.Save(Path, config);
+            try { JsonFile.Save(Path + ".bak", config); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             _current = Json.Clone(config);
         }
         Changed?.Invoke(Snapshot());

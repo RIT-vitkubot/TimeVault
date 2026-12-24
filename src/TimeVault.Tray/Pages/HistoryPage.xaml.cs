@@ -167,7 +167,8 @@ public partial class HistoryPage : UserControl, IPage
             Message = r.Message,
             Tip = $"{Fmt.Full(r.StartedUtc)} · {Fmt.Kind(r.Kind)} · {Fmt.Result(r.Result)}\n{r.Message}"
                   + (r.SourceBytes > 0 ? $"\nVelikost zdroje: {Fmt.Bytes(r.SourceBytes)}" : "")
-                  + (r.StoredBytes > 0 ? $"\nNa cíli celkem: {Fmt.Bytes(r.StoredBytes)}" : ""),
+                  + (r.StoredBytes > 0 ? $"\nNa cíli celkem: {Fmt.Bytes(r.StoredBytes)}" : "")
+                  + (r.Warnings is { Count: > 0 } w ? "\n\nUpozornění:\n" + string.Join("\n", w.Take(15)) + (w.Count > 15 ? "\n… další jsou v protokolu služby" : "") : ""),
         };
     }
 }

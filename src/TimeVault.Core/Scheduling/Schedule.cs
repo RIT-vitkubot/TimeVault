@@ -17,11 +17,14 @@ public static class ScheduleCalculator
         DateTime? lastSuccess = state.LastSuccessUtc?.ToLocalTime();
         DateTime? lastAttempt = state.LastAttemptUtc?.ToLocalTime();
 
+        // A run cancelled by the user counts as handled – don't start it again 20 seconds later.
+        DateTime? anchor = state.LastCancelUtc?.ToLocalTime() is DateTime lc && (lastSuccess is null || lc > lastSuccess) ? lc : lastSuccess;
+
         DateTime? due = s.Kind switch
         {
             ScheduleKind.Manual => null,
-            ScheduleKind.Interval or ScheduleKind.OnTargetConnected => lastSuccess is null ? nowLocal : lastSuccess.Value.AddMinutes(s.IntervalMinutes),
-            ScheduleKind.Daily or ScheduleKind.Weekly => NextSlot(job, lastSuccess, nowLocal),
+            ScheduleKind.Interval or ScheduleKind.OnTargetConnected => anchor is null ? nowLocal : anchor.Value.AddMinutes(s.IntervalMinutes),
+            ScheduleKind.Daily or ScheduleKind.Weekly => NextSlot(job, anchor, nowLocal),
             _ => null,
         };
         if (due is null) return null;

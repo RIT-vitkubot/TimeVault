@@ -31,6 +31,7 @@ namespace TimeVault.Service
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             Directory.CreateDirectory(Paths.DataDir);
+            ProtectDataDir(log.Write);
             var version = typeof(Worker).Assembly.GetName().Version?.ToString(3) ?? "?";
             log.Write($"TimeVault služba startuje (verze {version}), data: {Paths.DataDir}");
             ChildProcessGuard.Enable(log.Write);
@@ -61,6 +62,29 @@ namespace TimeVault.Service
             }
             log.Write("TimeVault služba se ukončuje.");
             await serverTask.ContinueWith(_ => { });
+        }
+
+        /// <summary>
+        /// Stored passwords use machine-wide DPAPI and rclone.conf holds cloud tokens, so ordinary users must not read this folder
+        /// (ProgramData is readable by everyone by default). Logs stay readable.
+        /// </summary>
+        private static void ProtectDataDir(Action<string> log)
+        {
+            try
+            {
+                const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                var sec = new DirectorySecurity();
+                sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                foreach (var sid in new[] { new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), WindowsIdentity.GetCurrent().User! }.Distinct())
+                    sec.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                new DirectoryInfo(Paths.DataDir).SetAccessControl(sec);
+
+                var logs = Directory.CreateDirectory(Paths.LogDir);
+                var ls = logs.GetAccessControl();
+                ls.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+                logs.SetAccessControl(ls);
+            }
+            catch (Exception ex) { log("Nelze nastavit oprávnění datové složky: " + ex.Message); }
         }
 
         /// <summary>Only local, interactive users and admins may talk to the service.</summary>

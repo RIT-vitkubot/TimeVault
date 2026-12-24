@@ -97,7 +97,9 @@ public sealed class HistoryStore(string path)
                 if (info.Length > 4_000_000)
                 {
                     var lines = File.ReadAllLines(path);
-                    File.WriteAllLines(path, lines.Skip(Math.Max(0, lines.Length - MaxLines)));
+                    int from = lines.Length; long size = 0;
+                    while (from > 0 && lines.Length - from < MaxLines && (size += lines[from - 1].Length + 1) < 3_000_000) from--;
+                    File.WriteAllLines(path, lines.Skip(from));
                 }
             }
             catch { }
@@ -155,6 +157,7 @@ public sealed class VaultEngine : IDisposable
     private Task? _current;
     private string? _currentJobId;
     private CancellationTokenSource? _currentCts;
+    private bool _userCancelled;
     private string? _operation;
     private double _operationProgress;
     private readonly Dictionary<string, bool> _targetsOnline = new();
@@ -282,7 +285,7 @@ public sealed class VaultEngine : IDisposable
         lock (_gate)
         {
             if (jobId != null) _forced.Remove(jobId); else _forced.Clear();
-            if (jobId == null || _currentJobId == jobId) _currentCts?.Cancel();
+            if (jobId == null || _currentJobId == jobId) { _userCancelled = true; _currentCts?.Cancel(); }
         }
     }
 
@@ -303,7 +306,7 @@ public sealed class VaultEngine : IDisposable
         var st = _state.For(job.Id);
         st.Running = true; st.Progress = 0; st.CurrentItem = "Připravuji…"; st.WaitingReason = null;
         var cts = new CancellationTokenSource();
-        _currentCts = cts; _currentJobId = job.Id;
+        _currentCts = cts; _currentJobId = job.Id; _userCancelled = false;
         _current = Task.Run(() => ExecuteJob(job, cfg, tag, cts.Token));
     }
 
@@ -381,7 +384,7 @@ public sealed class VaultEngine : IDisposable
 
     private void ExecuteJob(BackupJob job, AppConfig cfg, string? tag, CancellationToken ct)
     {
-        var st = _state.For(job.Id);
+        JobState st; lock (_gate) st = _state.For(job.Id);
         var started = _utcNow();
         _log($"Start zálohy '{job.Name}' ({job.Mode}, cílů: {job.TargetIds.Count}){(tag != null ? $" [{tag}]" : "")}");
         var perTarget = new List<(string TargetName, RunResult Result, string Message)>();
@@ -411,7 +414,19 @@ public sealed class VaultEngine : IDisposable
             }
 
             var targets = job.TargetIds.Select(cfg.FindTarget).Where(t => t != null).Cast<BackupTarget>().ToList();
-            int reconnects = 0;
+            var reconnects = new int[targets.Count];
+            void WaitToReconnect(int i, string prefix)
+            {
+                reconnects[i]++;
+                SetLive(i / (double)targets.Count, prefix + "Cíl se odpojil – za chvíli se zkusím připojit znovu…");
+                ct.WaitHandle.WaitOne(ReconnectDelay);
+                ct.ThrowIfCancellationRequested();
+            }
+            void RecordFailure(BackupTarget target, DateTime since, string message) => _history.Add(new RunRecord
+            {
+                StartedUtc = since, DurationSeconds = (_utcNow() - since).TotalSeconds, Kind = RunKind.Backup,
+                JobId = job.Id, JobName = job.Name, TargetId = target.Id, Result = RunResult.Failed, Message = message,
+            });
             for (int ti = 0; ti < targets.Count; ti++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -425,8 +440,16 @@ public sealed class VaultEngine : IDisposable
                 IBackupStorage storage;
                 string? usedAddress;
                 try { storage = OpenTargetStorage(target, job, out usedAddress); lock (_gate) ts.LastAddressUsed = usedAddress; }
+                catch (TargetUnavailableException ex) when (reconnects[ti] is > 0 and < MaxReconnects)
+                {
+                    _log($"  {prefix}cíl je pořád nedostupný ({ex.Message}) – další pokus ({reconnects[ti] + 1}/{MaxReconnects})");
+                    WaitToReconnect(ti, prefix);
+                    ti--;
+                    continue;
+                }
                 catch (TargetUnavailableException ex)
                 {
+                    RecordFailure(target, targetStarted, "Cíl nedostupný – " + ex.Message);
                     lock (_gate) { ts.LastResult = RunResult.Failed; ts.LastMessage = "Nedostupný: " + ex.Message; _targetsOnline[target.Id] = false; }
                     perTarget.Add((target.Name, RunResult.Failed, "cíl nedostupný – " + ex.Message));
                     _log($"  {prefix}cíl nedostupný – {ex.Message}");
@@ -435,6 +458,7 @@ public sealed class VaultEngine : IDisposable
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     lock (_gate) { ts.LastResult = RunResult.Failed; ts.LastMessage = ex.Message; }
+                    RecordFailure(target, targetStarted, ex.Message);
                     perTarget.Add((target.Name, RunResult.Failed, ex.Message));
                     _log($"  {prefix}nelze otevřít cíl – {ex.Message}");
                     continue;
@@ -470,13 +494,13 @@ public sealed class VaultEngine : IDisposable
                         InvalidateCache(job.Id);
                     }
                     catch (OperationCanceledException) { throw; }
-                    catch (TargetUnavailableException ex)
+                    catch (Exception ex) when (ex is TargetUnavailableException || ex is StorageLockedException && reconnects[ti] > 0) // our own stale lock after a drop
                     {
                         // connection lost in the middle (VPN dropped, came home, NAS restarted…)
                         result = RunResult.Failed; message = ex.Message;
                         lock (_gate) _targetsOnline[target.Id] = false;
-                        reconnect = reconnects < MaxReconnects;
-                        _log($"  {prefix}{ex.Message}" + (reconnect ? $" – zkusím se znovu připojit ({reconnects + 1}/{MaxReconnects})" : ""));
+                        reconnect = reconnects[ti] < MaxReconnects;
+                        _log($"  {prefix}{ex.Message}" + (reconnect ? $" – zkusím se znovu připojit ({reconnects[ti] + 1}/{MaxReconnects})" : ""));
                     }
                     catch (Exception ex)
                     {
@@ -486,10 +510,7 @@ public sealed class VaultEngine : IDisposable
 
                     if (reconnect)
                     {
-                        reconnects++;
-                        SetLive(ti / (double)targets.Count, prefix + "Cíl se odpojil – za chvíli se zkusím připojit znovu…");
-                        ct.WaitHandle.WaitOne(ReconnectDelay);
-                        ct.ThrowIfCancellationRequested();
+                        WaitToReconnect(ti, prefix);
                         ti--; // same target again; already copied data is kept on the target
                         continue;
                     }
@@ -514,6 +535,7 @@ public sealed class VaultEngine : IDisposable
                         Added = outcome?.Stats.Added ?? 0, Modified = outcome?.Stats.Modified ?? 0, Deleted = outcome?.Stats.Deleted ?? 0,
                         SourceBytes = outcome?.Stats.TotalBytes ?? 0, WrittenBytes = outcome?.Stats.StoredBytes ?? 0,
                         StoredBytes = outcome?.StoredBytesTotal ?? 0, SnapshotId = outcome?.SnapshotId,
+                        Warnings = outcome?.Warnings.Count > 0 ? outcome.Warnings.Take(50).ToList() : null,
                     });
 
                     // ---- periodic verification
@@ -531,6 +553,13 @@ public sealed class VaultEngine : IDisposable
         {
             if (shadow != null) { try { shadow.Dispose(); } catch (Exception ex) { _log("Nelze smazat stínovou kopii: " + ex.Message); } }
         }
+
+        foreach (var p in perTarget.Where(p => p.TargetName == "")) // cancelled, or failed before reaching a target
+            _history.Add(new RunRecord
+            {
+                StartedUtc = started, DurationSeconds = (_utcNow() - started).TotalSeconds, Kind = RunKind.Backup,
+                JobId = job.Id, JobName = job.Name, Result = p.Result, Message = p.Message,
+            });
 
         var overall = Worst(perTarget.Select(p => p.Result));
         // Partial success with several targets → warning, not failure
@@ -557,6 +586,7 @@ public sealed class VaultEngine : IDisposable
             st.Running = false; st.Progress = 0; st.CurrentItem = null; st.CurrentTargetId = null; st.BytesPerSecond = null;
             st.LastAttemptUtc = now;
             st.LastResult = overall;
+            if (overall == RunResult.Cancelled && _userCancelled) st.LastCancelUtc = now;
             st.LastMessage = summary;
             if (overall is RunResult.Success or RunResult.NoChanges or RunResult.Warning) st.LastSuccessUtc = now;
             if (!anyReached && overall == RunResult.Failed) st.WaitingReason = "Cíl nedostupný – zkusím to znovu";
@@ -591,7 +621,7 @@ public sealed class VaultEngine : IDisposable
         try
         {
             var repo = SnapshotRepository.Open(scoped, RepoPassword(job));
-            var v = repo.Verify(job.VerifyReadPercent, new SyncProgress(progress), ct);
+            var v = repo.Verify(job.VerifyReadPercent, new SyncProgress(progress), ct, quarantine: true);
             result = v.Ok ? RunResult.Success : RunResult.Failed;
             message = v.Message;
             foreach (var p in v.Missing.Concat(v.Corrupt).Concat(v.Problems).Take(30)) _log("  ! kontrola: " + p);
@@ -702,7 +732,14 @@ public sealed class VaultEngine : IDisposable
             j.Encryption.NewPassword = null;
             if (j.Encryption.Enabled && string.IsNullOrEmpty(j.Encryption.ProtectedPassword))
                 throw new InvalidOperationException($"Úloha „{j.Name}“: šifrování je zapnuté, ale chybí heslo.");
+
+            // The folder on the target is derived from the name → keep the old one after a rename, or the history would be lost.
+            bool hasData; lock (_gate) hasData = _state.Jobs.TryGetValue(j.Id, out var js) && js.LastSuccessUtc != null;
+            if (old != null && hasData && string.IsNullOrWhiteSpace(old.TargetSubfolder) && string.IsNullOrWhiteSpace(j.TargetSubfolder)
+                && old.EffectiveSubfolder != j.EffectiveSubfolder)
+                j.TargetSubfolder = old.EffectiveSubfolder;
         }
+        foreach (var j in incoming.Jobs) ValidateLocation(j, current.FindJob(j.Id), incoming);
         _config.Save(incoming);
         lock (_gate) _lastOnlineCheck = DateTime.MinValue;
         // forget local records of deleted jobs / targets
@@ -717,6 +754,22 @@ public sealed class VaultEngine : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         Tick();
+    }
+
+    /// <summary>New or moved jobs only, so an old configuration never blocks saving something unrelated.</summary>
+    private static void ValidateLocation(BackupJob j, BackupJob? old, AppConfig cfg)
+    {
+        if (old != null && old.EffectiveSubfolder == j.EffectiveSubfolder && old.SourcePath == j.SourcePath && old.TargetIds.SequenceEqual(j.TargetIds)) return;
+        static bool Inside(string a, string b) => (a + "/").StartsWith(b.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase);
+        var mine = j.EffectiveSubfolder;
+        var clash = cfg.Jobs.FirstOrDefault(o => o.Id != j.Id && o.TargetIds.Intersect(j.TargetIds).Any()
+                                                 && (Inside(mine, o.EffectiveSubfolder) || Inside(o.EffectiveSubfolder, mine)));
+        if (clash != null)
+            throw new InvalidOperationException($"Zálohy „{j.Name}“ a „{clash.Name}“ by na cíli používaly stejnou složku ({mine}) a mazaly by si data. Zvol jinou podsložku na cíli.");
+        var src = j.SourcePath.Replace('\\', '/').TrimEnd('/');
+        foreach (var t in j.TargetIds.Select(cfg.FindTarget))
+            if (src.Length > 0 && t is { Kind: TargetKind.Folder } && Inside(t.Path.Replace('\\', '/').TrimEnd('/') + "/" + mine, src))
+                throw new InvalidOperationException($"Cíl „{t.Name}“ leží uvnitř zálohované složky – záloha by zálohovala sama sebe.");
     }
 
     private void ApplySecrets(BackupTarget t, BackupTarget? existing)
@@ -830,7 +883,7 @@ public sealed class VaultEngine : IDisposable
         {
             if (job.Mode == BackupMode.Mirror)
             {
-                var st = _state.For(job.Id);
+                JobState st; lock (_gate) st = Json.Clone(_state.For(job.Id));
                 var ts = st.Targets.FirstOrDefault(t => t.TargetId == (r.TargetId ?? job.TargetIds.FirstOrDefault()));
                 return new()
                 {
@@ -850,12 +903,20 @@ public sealed class VaultEngine : IDisposable
         }
     }
 
+    /// <summary>Local record when valid – listing a big mirror over the network for every opened folder takes minutes.</summary>
+    private IEnumerable<StorageItem> MirrorItems(IBackupStorage scoped, SnapshotRef r, string? folder)
+    {
+        var tid = r.TargetId ?? _config.Snapshot().FindJob(r.JobId)?.TargetIds.FirstOrDefault();
+        return BackupEngine.CachedMirrorItems(scoped, Path.Combine(_cacheRoot, Ids.SafeName($"{r.JobId}-{tid}")))
+               ?? scoped.List(StorageExtensions.Norm(folder), recursive: true);
+    }
+
     public List<BrowseItem> Browse(SnapshotRef r)
     {
         if (r.SnapshotId == Timeline.MirrorSnapshotId)
         {
             var (root, scoped, _) = OpenJobStorage(r.JobId, r.TargetId);
-            using (root) return BackupEngine.BrowseMirror(scoped, r.Path);
+            using (root) return BackupEngine.BrowseMirror(MirrorItems(scoped, r, r.Path), r.Path);
         }
         return WithRepo(r, (repo, _, key) => Timeline.Browse(LoadCached(key, repo, r.SnapshotId), r.Path));
     }
@@ -868,7 +929,7 @@ public sealed class VaultEngine : IDisposable
             using (root)
             {
                 var q = r.Query ?? "";
-                return scoped.List("", true).Where(i => !i.Path.StartsWith(BackupEngine.MirrorMetaDir + "/") && i.Path.Contains(q, StringComparison.OrdinalIgnoreCase))
+                return MirrorItems(scoped, r, "").Where(i => !i.Path.StartsWith(BackupEngine.MirrorMetaDir + "/") && i.Path.Contains(q, StringComparison.OrdinalIgnoreCase))
                     .Take(500).Select(i => new BrowseItem { Name = i.Path[(i.Path.LastIndexOf('/') + 1)..], Path = i.Path, Size = i.Size, ModifiedUtc = i.ModifiedUtc }).ToList();
             }
         }
@@ -909,15 +970,32 @@ public sealed class VaultEngine : IDisposable
         var job = cfg.FindJob(req.JobId) ?? throw new InvalidOperationException("Úloha neexistuje.");
         var old = RepoPassword(job) ?? throw new InvalidOperationException("Úloha není šifrovaná.");
         if (IsBusy) throw new InvalidOperationException("Právě běží záloha, zkus to za chvíli.");
-        foreach (var tid in job.TargetIds)
+        // Every target must be reachable first; when a write fails, all of them go back to the old password.
+        var open = new List<IBackupStorage>();
+        var repos = new List<(SnapshotRepository Repo, TimeVault.Core.Security.EncryptionHeader Old)>();
+        try
         {
-            var target = cfg.FindTarget(tid);
-            if (target == null) continue;
-            using var storage = OpenTargetStorage(target, job);
-            var scoped = storage.Sub(job.EffectiveSubfolder);
-            if (!SnapshotRepository.Exists(scoped)) continue;
-            SnapshotRepository.Open(scoped, old).ChangePassword(old, req.NewPassword);
+            foreach (var target in job.TargetIds.Select(cfg.FindTarget).Where(t => t != null).Cast<BackupTarget>())
+            {
+                IBackupStorage storage;
+                try { storage = OpenTargetStorage(target, job); }
+                catch (TargetUnavailableException ex) { throw new InvalidOperationException($"Heslo zůstalo beze změny – cíl „{target.Name}“ není dostupný ({ex.Message}). Připoj všechny cíle a zkus to znovu."); }
+                open.Add(storage);
+                var scoped = storage.Sub(job.EffectiveSubfolder);
+                if (!SnapshotRepository.Exists(scoped)) continue;
+                var repo = SnapshotRepository.Open(scoped, old);
+                if (repo.Marker.Encryption != null) repos.Add((repo, repo.Marker.Encryption));
+            }
+            int touched = 0;
+            try { foreach (var (repo, _) in repos) { touched++; repo.ChangePassword(old, req.NewPassword); } }
+            catch
+            {
+                foreach (var (repo, header) in repos.Take(touched))
+                    try { repo.RestoreHeader(header); } catch (Exception ex) { _log($"  Nelze vrátit původní heslo na {repo.Storage.Location}: {ex.Message}"); }
+                throw;
+            }
         }
+        finally { foreach (var o in open) try { o.Dispose(); } catch { } }
         job.Encryption.ProtectedPassword = _secrets.Protect(req.NewPassword);
         _config.Save(cfg);
         _log($"Heslo šifrované zálohy '{job.Name}' bylo změněno.");
@@ -1017,7 +1095,7 @@ public sealed class VaultEngine : IDisposable
 
     public void Dispose()
     {
-        Cancel(null);
+        lock (_gate) { _forced.Clear(); _currentCts?.Cancel(); } // not a user cancel: the job runs again after restart
         try { _current?.Wait(TimeSpan.FromSeconds(15)); } catch { }
         lock (_gate) SaveStateLocked();
     }

@@ -66,8 +66,8 @@ public static class BackupEngine
         if (ctx.Job.MaxFileSizeMB > 0)
         {
             long max = ctx.Job.MaxFileSizeMB * 1024L * 1024L;
-            int removed = scan.Files.RemoveAll(f => f.Size > max);
-            outcome.Stats.SkippedFiles += removed;
+            foreach (var f in scan.Files.Where(f => f.Size > max)) scan.TooBig.Add(f.RelativePath);
+            outcome.Stats.SkippedFiles += scan.Files.RemoveAll(f => f.Size > max);
         }
         outcome.Stats.SkippedFiles += scan.SkippedOnlineOnly;
         return scan;
@@ -195,6 +195,15 @@ public static class BackupEngine
             }
         }
 
+        // Unreadable folders and cloud placeholders still exist → carry their last backed-up version over.
+        if (previous != null && (scan.UnreadableDirs.Count > 0 || scan.OnlineOnly.Count > 0))
+        {
+            var have = manifest.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+            manifest.Files.AddRange(previous.Files.Where(f => !have.Contains(f.Path) && scan.StillInSource(f.Path)));
+            manifest.Files.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
+            manifest.Directories = manifest.Directories.Union(previous.Directories.Where(scan.StillInSource)).OrderBy(d => d, StringComparer.Ordinal).ToList();
+        }
+
         // Change statistics vs previous snapshot
         var currentPaths = new HashSet<string>(manifest.Files.Select(f => f.Path), StringComparer.Ordinal);
         foreach (var f in manifest.Files)
@@ -283,6 +292,9 @@ public static class BackupEngine
 
         var scan = ScanSource(ctx, outcome);
         var excludes = new ExcludeMatcher(job.Excludes);
+        // A timeline lives here (the job was switched to mirror) – its data would look like "deleted files".
+        if (storage.Exists(SnapshotRepository.MarkerFile) && !scan.Files.Any(f => f.RelativePath == SnapshotRepository.MarkerFile))
+            throw new InvalidOperationException("Ve složce na cíli je časová linka. Zrcadlo by ji smazalo, proto se nespustilo – nastav záloze jinou podsložku na cíli.");
 
         var cache = ctx.CacheDir == null ? null : new LocalCache(ctx.CacheDir);
         var cached = cache?.Load<MirrorCacheRecord>("mirror");
@@ -352,7 +364,13 @@ public static class BackupEngine
 
         // Files deleted in the source
         var sourcePaths = new HashSet<string>(scan.Files.Select(f => f.RelativePath), StringComparer.OrdinalIgnoreCase);
-        var gone = remote.Keys.Where(p => !sourcePaths.Contains(p) && !excludes.IsExcluded(p)).ToList();
+        var gone = remote.Keys.Where(p => !sourcePaths.Contains(p) && !scan.StillInSource(p) && !scan.TooBig.Contains(p) && !excludes.IsExcludedWithParents(p)).ToList();
+        if (scan.Files.Count == 0 && gone.Count > 0 && job.MirrorDeleteMode != MirrorDeleteMode.Keep)
+        {
+            // unmounted disk, failed sync, wrong folder… – never wipe the whole backup because of it
+            outcome.Warnings.Add($"Zdrojová složka je prázdná – {gone.Count} souborů na cíli zůstalo beze změny.");
+            gone.Clear();
+        }
         if (job.MirrorDeleteMode != MirrorDeleteMode.Keep && gone.Count > 0)
         {
             ctx.Progress?.Report(new BackupProgress(1, "Zpracovávám smazané soubory…"));
@@ -441,13 +459,24 @@ public static class BackupEngine
     }
 
     /// <summary>Lists what is in a mirror right now, as browse items (for restore from non-filesystem targets).</summary>
-    public static List<BrowseItem> BrowseMirror(IBackupStorage storage, string? folder)
+    public static List<BrowseItem> BrowseMirror(IBackupStorage storage, string? folder) =>
+        BrowseMirror(storage.List(StorageExtensions.Norm(folder), recursive: true), folder);
+
+    /// <summary>Mirror content from the local record when it is still valid, otherwise null.</summary>
+    public static List<StorageItem>? CachedMirrorItems(IBackupStorage storage, string cacheDir)
+    {
+        var c = new LocalCache(cacheDir).Load<MirrorCacheRecord>("mirror");
+        if (c == null || c.Token.Length == 0 || c.Token != LocalCache.ReadToken(storage, MirrorToken)) return null;
+        return c.Files.Select(f => new StorageItem(f.Key, f.Value.Size, f.Value.ModifiedUtc ?? f.Value.SourceModifiedUtc)).ToList();
+    }
+
+    public static List<BrowseItem> BrowseMirror(IEnumerable<StorageItem> items, string? folder)
     {
         folder = StorageExtensions.Norm(folder);
         var prefix = folder.Length == 0 ? "" : folder + "/";
         var dirs = new SortedDictionary<string, BrowseItem>(StringComparer.OrdinalIgnoreCase);
         var files = new List<BrowseItem>();
-        foreach (var i in storage.List(folder, recursive: true))
+        foreach (var i in items)
         {
             if (i.Path.StartsWith(MirrorMetaDir + "/", StringComparison.Ordinal) || !i.Path.StartsWith(prefix, StringComparison.Ordinal)) continue;
             var rest = i.Path[prefix.Length..];
